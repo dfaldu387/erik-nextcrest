@@ -66,6 +66,8 @@ export function ImportExport() {
 function ExportBuilder() {
   const { data, isPending, isError, refetch } = useRecordsQuery();
   const [county, setCounty] = useState('');
+  const [checkingOptOuts, setCheckingOptOuts] = useState(false);
+  const [exportNote, setExportNote] = useState<string | null>(null);
 
   const records = useMemo(() => data?.data ?? [], [data]);
   const counties = useMemo(() => [...new Set(records.map((r) => `${r.county}|${r.state}`))].sort(), [records]);
@@ -92,8 +94,6 @@ function ExportBuilder() {
   }
 
   const scopeName = county ? county.split('|')[0] : 'All';
-  const [checkingOptOuts, setCheckingOptOuts] = useState(false);
-  const [exportNote, setExportNote] = useState<string | null>(null);
   const exportFile = async () => {
     setCheckingOptOuts(true);
     setExportNote(null);

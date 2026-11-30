@@ -1,5 +1,6 @@
 import { useQuery } from '@tanstack/react-query';
 import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
+import { useAuth } from '@/lib/auth';
 import { listScAccounts, type ScAccount } from '@/lib/scAccounts';
 
 // The SmarterContact account the screens show. null means all accounts.
@@ -26,14 +27,20 @@ export function AccountScopeProvider({ children }: { children: ReactNode }) {
   const [accountId, setAccountIdState] = useState<string | null>(() => readStored());
 
   // Only an admin can list the accounts. For anyone else the list is empty and the switch is hidden.
+  // The list waits for sign-in and is requested again for each signed-in user. A failed request is an error, not an empty
+  // list, so it is not kept as the answer for five minutes (that hid the switch after sign-in).
+  const auth = useAuth();
+  const userId = auth.status === 'signed-in' ? auth.session.user.id : null;
   const accountsQuery = useQuery({
-    queryKey: ['sc-accounts'],
+    queryKey: ['sc-accounts', userId],
+    enabled: userId !== null,
     queryFn: async () => {
       const result = await listScAccounts();
-      return result.ok ? result.data.accounts.filter((a) => a.enabled) : [];
+      if (!result.ok) throw new Error(result.message);
+      return result.data.accounts.filter((a) => a.enabled);
     },
     staleTime: 5 * 60_000,
-    retry: false,
+    retry: 1,
   });
   const accounts = useMemo<ScAccount[]>(() => accountsQuery.data ?? [], [accountsQuery.data]);
 

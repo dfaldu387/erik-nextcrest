@@ -6,12 +6,25 @@ import { areaForPath, usePermissions } from '@/lib/permissions';
 /** Shows the page only when the signed-in user's role may open its area. Other pages are shown as normal. */
 export function AccessGate({ children }: { children: ReactNode }) {
   const { pathname } = useLocation();
-  const { loading, error, canAccess } = usePermissions();
+  const { loading, error, canAccess, reload } = usePermissions();
   const area = areaForPath(pathname);
 
   if (!area) return <>{children}</>;
   if (loading) return <CardSkeleton rows={3} />;
-  if (error || !canAccess(area)) {
+  if (error) {
+    return (
+      <div className="space-y-4">
+        <h1 className="text-2xl font-bold tracking-tight">Your access could not be loaded</h1>
+        <div className="card flex flex-wrap items-center justify-between gap-3 p-6">
+          <p className="text-sm">The connection to the database is slow or interrupted. Try again in a moment.</p>
+          <button type="button" className="btn-primary" onClick={reload}>
+            Try again
+          </button>
+        </div>
+      </div>
+    );
+  }
+  if (!canAccess(area)) {
     return (
       <div className="space-y-4">
         <h1 className="text-2xl font-bold tracking-tight">No access</h1>

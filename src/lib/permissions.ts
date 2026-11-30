@@ -30,13 +30,38 @@ export function areaForPath(pathname: string): string | null {
   return hit ? hit[1] : null;
 }
 
+// A stalled sign-in or database call must not leave the screen loading forever.
+const ACCESS_LOAD_TIMEOUT_MS = 10_000;
+
+function withTimeout<T>(work: Promise<T>, message: string): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const timeout = new Promise<never>((_, reject) => {
+    timer = setTimeout(() => reject(new Error(message)), ACCESS_LOAD_TIMEOUT_MS);
+  });
+  return Promise.race([work, timeout]).finally(() => clearTimeout(timer));
+}
+
+/** A menu item is shown when its page's area is open to the user. Items without an area are always shown. */
+export function isNavVisible(path: string, canAccess: (area: string) => boolean): boolean {
+  const area = areaForPath(path);
+  return area === null || canAccess(area);
+}
+
 /**
  * What the signed-in user may open. Admins may open everything. Anyone else may open an area unless its access is None.
- * Enforced in the app's pages; the database rules for rows are a separate change.
+ * View is read-only: the page opens, but changes are hidden. Enforced in the app's pages; the database rules for rows are a separate change.
  */
 export function usePermissions() {
-  const role = useQuery({ queryKey: ['my-role'], queryFn: getMyRole, staleTime: 5 * 60_000 });
-  const perms = useQuery({ queryKey: ['role-permissions'], queryFn: listRolePermissions, staleTime: 5 * 60_000 });
+  const role = useQuery({
+    queryKey: ['my-role'],
+    queryFn: () => withTimeout(getMyRole(), 'Your access took too long to load.'),
+    staleTime: 5 * 60_000,
+  });
+  const perms = useQuery({
+    queryKey: ['role-permissions'],
+    queryFn: () => withTimeout(listRolePermissions(), 'Your access took too long to load.'),
+    staleTime: 5 * 60_000,
+  });
 
   const access = useMemo(() => {
     const map = new Map<string, AccessLevel>();
@@ -50,9 +75,15 @@ export function usePermissions() {
   return {
     loading: role.isPending || perms.isPending,
     error: role.isError || perms.isError,
+    reload: () => {
+      void role.refetch();
+      void perms.refetch();
+    },
     role: current,
     isAdmin,
     canAccess: (area: string) => isAdmin || (access.get(`${current}|${area}`) ?? 'None') !== 'None',
+    // Read-only areas (View) can be opened but not changed.
+    canWrite: (area: string) => isAdmin || !['None', 'View'].includes(access.get(`${current}|${area}`) ?? 'None'),
     accessFor: (area: string): AccessLevel | null => (isAdmin ? 'Full' : (access.get(`${current}|${area}`) ?? null)),
   };
 }

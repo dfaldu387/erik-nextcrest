@@ -48,6 +48,8 @@ export function useAuth(): AuthState {
 
 export async function signInWithPassword(email: string, password: string): Promise<string | null> {
   if (!supabase) return 'Sign-in is not configured.';
+  // Drop any session left on this device first, so a failed earlier sign-out cannot leave a stale session behind.
+  await clearLocalSession();
   const { error } = await supabase.auth.signInWithPassword({ email: email.trim(), password });
   if (!error) return null;
   // Timeouts and gateway errors come back as retryable errors, not as a wrong-password message.
@@ -62,9 +64,21 @@ function isServerTimeout(error: { name?: string; status?: number; message?: stri
   return /timeout|timed out|gateway/i.test(error.message ?? '');
 }
 
+// Signs out of this browser. The session is removed here first, so it does not depend on the server answering.
+// A default ('global') sign-out keeps the local session when the server call fails (for example a 504), which
+// left the user half signed in and broke the next sign-in.
 export async function signOut(): Promise<void> {
   if (!supabase) return;
-  await supabase.auth.signOut();
+  await clearLocalSession();
+}
+
+async function clearLocalSession(): Promise<void> {
+  if (!supabase) return;
+  try {
+    await supabase.auth.signOut({ scope: 'local' });
+  } catch {
+    // Nothing to clear, or storage is unavailable. The sign-in page still works without it.
+  }
 }
 
 // Shows the reason without exposing internals. The database gives "Invalid login credentials" for both

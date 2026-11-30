@@ -269,7 +269,7 @@ export function SearchAndBuy() {
       />
 
       {lpValues.isError && (
-        <ErrorState message="Land Portal's county list could not be loaded. Check that the development server is running." onRetry={() => lpValues.refetch()} />
+        <ErrorState message="Land Portal's county list could not be loaded. Try again in a moment." onRetry={() => lpValues.refetch()} />
       )}
 
       <SavedFiltersBar

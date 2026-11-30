@@ -1,10 +1,30 @@
-// Client for the Land Portal V2 API (https://api.landportal.com/v2). Calls go to the development proxy in
-// vite.config.ts, which attaches the API key. Nothing here handles the key itself.
+import { supabase } from '@/lib/supabase';
+
+// Client for the Land Portal V2 API (https://api.landportal.com/v2). Calls go through a proxy that attaches the API key.
+// Nothing here handles the key itself. In development the proxy is vite.config.ts. On the hosted site it is the
+// landportal Edge Function, which also checks that the signed-in user may use Land Portal.
 //
 // The screens keep their existing shapes. This module converts the V2 responses into them, so the rest of the app
 // does not change when the API does.
 
-const PROXY_BASE = '/api/landportal';
+const DEV_PROXY = '/api/landportal';
+
+function proxyBase(): string {
+  if (import.meta.env.DEV) return DEV_PROXY;
+  const url = import.meta.env.VITE_SUPABASE_URL as string | undefined;
+  return url ? `${url}/functions/v1/landportal` : DEV_PROXY;
+}
+
+// The sign-in token of the person using the search, so the Edge Function can check their role.
+async function authHeaders(): Promise<Record<string, string>> {
+  const headers: Record<string, string> = {};
+  const publishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined;
+  if (publishableKey) headers.apikey = publishableKey;
+  if (!supabase) return headers;
+  const { data } = await supabase.auth.getSession();
+  if (data.session) headers.Authorization = `Bearer ${data.session.access_token}`;
+  return headers;
+}
 const MAX_FILTER_ROWS = 5000;
 const FILTER_PAGE_SIZE = 100;
 
@@ -64,9 +84,11 @@ async function call<T>(
 
   let response: Response;
   try {
-    response = await fetch(`${PROXY_BASE}${endpoint}${query}`, {
+    const headers: Record<string, string> = await authHeaders();
+    if (init.body !== undefined) headers['Content-Type'] = 'application/json';
+    response = await fetch(`${proxyBase()}${endpoint}${query}`, {
       method: init.method ?? 'GET',
-      headers: init.body !== undefined ? { 'Content-Type': 'application/json' } : undefined,
+      headers,
       body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
       cache: 'no-store',
     });

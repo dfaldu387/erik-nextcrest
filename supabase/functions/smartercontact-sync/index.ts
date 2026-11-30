@@ -43,6 +43,9 @@ const OPEN_COOLDOWN_MS = 60_000;
 const OPEN_MESSAGE_LIMIT = 50;
 const TOKEN_MARGIN_MS = 60_000;
 const FOLDER_REFRESH_MS = 60 * 60_000; // Opted out and Deleted are re-listed this often
+// The conversation matching rebuilds the whole link table and rewrites every conversation row. Running it every minute
+// used up the database's disk IO budget, so the cycle runs it this often. The app still runs it after each import.
+const MATCH_REFRESH_MS = 15 * 60_000;
 const CYCLE_TIME_LIMIT_MS = 100_000; // the function is stopped at 150 s of idle time; stop batches well before
 
 const CORS_HEADERS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-cron-secret', 'Access-Control-Allow-Methods': 'POST, OPTIONS' };
@@ -625,12 +628,18 @@ async function runCycle(): Promise<Record<string, unknown>> {
   summary.labels = labels;
   summary.messages = messages;
   try {
-    const { data: matched, error: matchError } = await db.rpc('sc_match_conversations');
-    if (matchError) throw new Error(matchError.message);
-    summary.matchedConversations = matched;
-    const { data: responders, error: responderError } = await db.rpc('sc_mark_responders');
-    if (responderError) throw new Error(responderError.message);
-    summary.respondersMarked = responders;
+    const matchedAt = await getState<string>('matched_at');
+    if (!matchedAt || Date.now() - new Date(matchedAt).getTime() > MATCH_REFRESH_MS) {
+      await setState('matched_at', new Date().toISOString());
+      const { data: matched, error: matchError } = await db.rpc('sc_match_conversations');
+      if (matchError) throw new Error(matchError.message);
+      summary.matchedConversations = matched;
+      const { data: responders, error: responderError } = await db.rpc('sc_mark_responders');
+      if (responderError) throw new Error(responderError.message);
+      summary.respondersMarked = responders;
+    } else {
+      summary.matching = 'waiting';
+    }
   } catch (error) {
     summary.matchError = errorText(error);
   }
@@ -646,6 +655,19 @@ async function requireUser(userToken: string): Promise<Response | null> {
   const { data: user, error } = await db.auth.getUser(userToken);
   if (error || !user.user) return json(401, { error: 'Sign in to NextCrest first.' });
   return null;
+}
+
+/**
+ * A marketing user may act only on the SmarterContact accounts assigned to them (same rule as migration 061).
+ * Admins, data managers and read-only users may act on any account. Returns the error response, or null when allowed.
+ */
+async function accountDenied(userToken: string, accountId: string): Promise<Response | null> {
+  const { data: user, error } = await db.auth.getUser(userToken);
+  if (error || !user.user) return json(401, { error: 'Sign in to NextCrest first.' });
+  const { data: profile } = await db.from('profiles').select('role').eq('id', user.user.id).maybeSingle();
+  if (profile && ['admin', 'data_manager', 'read_only'].includes(profile.role as string)) return null;
+  const { data: link } = await db.from('user_sc_accounts').select('account_id').eq('user_id', user.user.id).eq('account_id', accountId).maybeSingle();
+  return link ? null : json(403, { error: 'This conversation belongs to a SmarterContact account that is not assigned to you.' });
 }
 
 /** Turns a SmarterContact error into the response the app shows: its message, reason and wait time. */
@@ -664,6 +686,8 @@ async function getFieldsAction(userToken: string, contactId: string | undefined)
   if (typeof contactId !== 'string' || !/^[0-9a-f-]{36}$/i.test(contactId)) return json(400, { error: 'The conversation id is not valid.' });
   try {
     const accountId = await accountOf(contactId);
+    const denied = await accountDenied(userToken, accountId);
+    if (denied) return denied;
     const result = await apiFor(accountId).getContactFields(contactId);
     return json(200, { fields: result.fields.map((f) => ({ name: f.name, value: f.value ?? '' })) });
   } catch (error) {
@@ -679,6 +703,8 @@ async function setFieldsAction(userToken: string, contactId: string | undefined,
   if (problem) return json(400, { error: problem });
   try {
     const accountId = await accountOf(contactId!);
+    const denied = await accountDenied(userToken, accountId);
+    if (denied) return denied;
     const api = apiFor(accountId);
     const current = await api.getContactFields(contactId!);
     const mapped = fieldIdsFor(current.fields, fields as Record<string, string>);
@@ -698,6 +724,8 @@ async function sendReplyAction(userToken: string, contactId: string | undefined,
 
   try {
     const accountId = await accountOf(contactId!);
+    const denied = await accountDenied(userToken, accountId);
+    if (denied) return denied;
     const message = await apiFor(accountId).sendReply(contactId!, content!.trim());
     const row = toMessageRow(contactId!, toThread(message));
     if (row) {
@@ -725,6 +753,8 @@ async function markAction(userToken: string, contactIds: string[] | undefined, r
     const byAccount = new Map<string, string[]>();
     for (const id of contactIds!) {
       const accountId = await accountOf(id);
+      const denied = await accountDenied(userToken, accountId);
+      if (denied) return denied;
       byAccount.set(accountId, [...(byAccount.get(accountId) ?? []), id]);
     }
     for (const [accountId, ids] of byAccount) {
@@ -748,6 +778,8 @@ async function openConversation(contactId: string, userToken: string): Promise<R
   const { data: user, error } = await db.auth.getUser(userToken);
   if (error || !user.user) return json(401, { error: 'Sign in to NextCrest first.' });
 
+  const denied = await accountDenied(userToken, await accountOf(contactId));
+  if (denied) return denied;
   const { data: last } = await db.from('sc_open_refresh').select('refreshed_at').eq('contact_id', contactId).maybeSingle();
   if (last && Date.now() - new Date(last.refreshed_at as string).getTime() < OPEN_COOLDOWN_MS) {
     return json(200, { ok: true, cached: true });

@@ -1,3 +1,4 @@
+import { useQuery } from '@tanstack/react-query';
 import { ArrowLeft, ArrowRight, Download, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
@@ -11,8 +12,9 @@ import { formatCount } from '@/lib/format';
 import { autoMap } from '@/lib/autoMap';
 import { MAPPING_TARGETS, isMappingComplete } from '@/lib/importMapping';
 import type { Mapping } from '@/lib/importMapping';
-import { reviewBatch, summarizeBatch } from '@/lib/importReview';
+import { batchOwnerKeys, reviewBatch, summarizeBatch } from '@/lib/importReview';
 import type { BatchFile, ReviewRow } from '@/lib/importReview';
+import { findOwnerMatches } from '@/lib/ownerMatches';
 
 const MAX_BYTES = 10 * 1024 * 1024;
 const MAX_FILES = 50;
@@ -35,8 +37,21 @@ export function ImportWizard() {
   const owned = useMemo(() => buildOwnedIndex(data?.data ?? []), [data]);
   const allMapped = files.length > 0 && files.every((f) => isMappingComplete(f.mapping));
 
-  const batch: BatchFile[] = files.map((f) => ({ name: f.name, table: f.table, mapping: f.mapping }));
-  const reviewed: ReviewRow[] = useMemo(() => (step === 3 ? reviewBatch(batch, owned) : []), [step, files, owned]);
+  const batch: BatchFile[] = useMemo(() => files.map((f) => ({ name: f.name, table: f.table, mapping: f.mapping })), [files]);
+  // The review waits for the owner check against every stored property. Until it finishes, nothing is counted.
+  const ownerKeys = useMemo(() => (step === 3 ? batchOwnerKeys(batch) : []), [step, batch]);
+  const ownerCheck = useQuery({
+    queryKey: ['import-owner-matches', ownerKeys.join('|')],
+    queryFn: () => findOwnerMatches(ownerKeys),
+    enabled: step === 3 && ownerKeys.length > 0,
+    staleTime: 0,
+    retry: false,
+  });
+  const ownerReady = step === 3 && (ownerKeys.length === 0 || ownerCheck.isSuccess);
+  const reviewed: ReviewRow[] = useMemo(
+    () => (ownerReady ? reviewBatch(batch, owned, ownerCheck.data ?? new Map()) : []),
+    [ownerReady, batch, owned, ownerCheck.data],
+  );
   const summary = useMemo(() => summarizeBatch(reviewed), [reviewed]);
 
   const onFiles = async (picked: File[]) => {
@@ -248,6 +263,19 @@ export function ImportWizard() {
 
       {step === 3 && files.length > 0 && (
         <div className="space-y-6">
+          {ownerCheck.isPending && ownerKeys.length > 0 && (
+            <p role="status" className="text-sm text-muted-foreground">
+              Checking owners against every property in the database…
+            </p>
+          )}
+          {ownerCheck.isError && (
+            <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-red-400 bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200">
+              <span>{ownerCheck.error.message} Nothing can be saved until this check passes.</span>
+              <button type="button" className="btn-ghost" onClick={() => void ownerCheck.refetch()}>
+                Try again
+              </button>
+            </div>
+          )}
           <CommitPanel files={batch} reviewed={reviewed} summary={summary} filename={files.map((f) => f.name).join(', ')} />
           <div className="card space-y-4 p-5">
             <h2 className="text-base font-semibold">Batch duplicate check</h2>

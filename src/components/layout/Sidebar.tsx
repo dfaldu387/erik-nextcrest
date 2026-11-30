@@ -1,6 +1,7 @@
 import { ChevronsLeft, ChevronsRight, Hexagon } from 'lucide-react';
 import { NavLink } from 'react-router-dom';
 import { navigation } from '@/constants/navigation';
+import { isNavVisible, usePermissions } from '@/lib/permissions';
 
 interface SidebarProps {
   collapsed: boolean;
@@ -10,6 +11,9 @@ interface SidebarProps {
 }
 
 export function Sidebar({ collapsed, mobileOpen, onToggleCollapsed, onNavigate }: SidebarProps) {
+  const { loading, canAccess } = usePermissions();
+  // Menu items are hidden until the role has loaded, then only the areas the role may open are listed.
+  const items = loading ? [] : navigation.filter((item) => isNavVisible(item.to, canAccess));
   return (
     <>
       {mobileOpen && (
@@ -37,7 +41,7 @@ export function Sidebar({ collapsed, mobileOpen, onToggleCollapsed, onNavigate }
         </div>
 
         <nav className="flex-1 space-y-1 overflow-y-auto p-3">
-          {navigation.map((item) => (
+          {items.map((item) => (
             <NavLink
               key={item.to}
               to={item.to}

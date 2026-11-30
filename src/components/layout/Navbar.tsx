@@ -7,6 +7,7 @@ import { AccountSwitch } from '@/components/layout/AccountSwitch';
 import { DataFreshness } from '@/components/ui/DataFreshness';
 import { useAuth, signOut } from '@/lib/auth';
 import { DASHBOARD_STALE_MS } from '@/lib/queryClient';
+import { usePermissions } from '@/lib/permissions';
 import { applyTheme, getStoredTheme, nextTheme, setStoredTheme } from '@/lib/theme';
 import type { ThemeMode } from '@/lib/theme';
 import { getDashboardSummary } from '@/services/nextcrestData';
@@ -26,6 +27,9 @@ export function Navbar({ onOpenMenu }: NavbarProps) {
   const [theme, setTheme] = useState<ThemeMode>(() => getStoredTheme());
   const ThemeIcon = themeIcon[theme];
   const auth = useAuth();
+  const { loading: permissionsLoading, canAccess, canWrite } = usePermissions();
+  const canImport = !permissionsLoading && canWrite('Data Purchases and Import');
+  const canSeeFollowUps = !permissionsLoading && canAccess('Follow-ups and responders');
 
   // Alerts: follow-ups due, from the same database summary the Overview uses.
   const alerts = useQuery({ queryKey: ['dashboard-summary'], queryFn: getDashboardSummary, staleTime: DASHBOARD_STALE_MS });
@@ -71,27 +75,33 @@ export function Navbar({ onOpenMenu }: NavbarProps) {
         <div className="hidden xl:block">
           <DataFreshness />
         </div>
-        <Link
-          to="/import-export"
-          className="hidden h-9 items-center gap-1.5 rounded-[10px] bg-primary px-3.5 text-[13px] font-semibold text-primary-foreground shadow-glow transition-colors hover:opacity-90 sm:inline-flex"
-        >
-          <Plus size={16} aria-hidden="true" /> New import
-        </Link>
-        <Link to="/followups" aria-label="Tasks: follow-ups" className="flex h-9 w-9 items-center justify-center rounded-[10px] border border-border bg-card text-foreground hover:bg-muted">
-          <CheckSquare size={16} aria-hidden="true" />
-        </Link>
-        <Link
-          to="/followups"
-          aria-label={alertCount > 0 ? `Alerts: ${alertCount} need attention` : 'Alerts'}
-          className="relative flex h-9 w-9 items-center justify-center rounded-[10px] border border-border bg-card text-foreground hover:bg-muted"
-        >
-          <Bell size={16} aria-hidden="true" />
-          {alertCount > 0 && (
-            <span className="absolute -right-1 -top-1 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold text-primary-foreground">
-              {alertCount > 99 ? '99+' : alertCount}
-            </span>
-          )}
-        </Link>
+        {canImport && (
+          <Link
+            to="/import-export"
+            className="hidden h-9 items-center gap-1.5 rounded-[10px] bg-primary px-3.5 text-[13px] font-semibold text-primary-foreground shadow-glow transition-colors hover:opacity-90 sm:inline-flex"
+          >
+            <Plus size={16} aria-hidden="true" /> New import
+          </Link>
+        )}
+        {canSeeFollowUps && (
+          <>
+            <Link to="/followups" aria-label="Tasks: follow-ups" className="flex h-9 w-9 items-center justify-center rounded-[10px] border border-border bg-card text-foreground hover:bg-muted">
+              <CheckSquare size={16} aria-hidden="true" />
+            </Link>
+            <Link
+              to="/followups"
+              aria-label={alertCount > 0 ? `Alerts: ${alertCount} need attention` : 'Alerts'}
+              className="relative flex h-9 w-9 items-center justify-center rounded-[10px] border border-border bg-card text-foreground hover:bg-muted"
+            >
+              <Bell size={16} aria-hidden="true" />
+              {alertCount > 0 && (
+                <span className="absolute -right-1 -top-1 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold text-primary-foreground">
+                  {alertCount > 99 ? '99+' : alertCount}
+                </span>
+              )}
+            </Link>
+          </>
+        )}
         <button
           type="button"
           onClick={cycleTheme}
