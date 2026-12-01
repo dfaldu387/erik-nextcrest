@@ -136,6 +136,8 @@ function landportalPlugin(env: Record<string, string>): Plugin {
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   return {
+    // Exactly these public names reach the browser. SUPABASE_SECRET_KEY must never match a prefix here.
+    envPrefix: ['VITE_', 'SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY', 'SUPABASE_JWKS_URL'],
     plugins: [react(), landportalPlugin(env)],
     resolve: {
       alias: {

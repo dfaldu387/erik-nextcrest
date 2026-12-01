@@ -1,3 +1,5 @@
+import { supabasePublishableKey, supabaseUrl } from './env';
+
 export type DatabaseStatus =
   | { state: 'not-configured' }
   | { state: 'unreachable'; reason: string }
@@ -8,8 +10,8 @@ const TIMEOUT_MS = 8000;
 
 // Reads the browser-safe settings only. Secret and service-role keys are never used here.
 export async function checkDatabase(): Promise<DatabaseStatus> {
-  const url = import.meta.env.VITE_SUPABASE_URL as string | undefined;
-  const key = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined;
+  const url = supabaseUrl;
+  const key = supabasePublishableKey;
   if (!url || !key) return { state: 'not-configured' };
 
   const controller = new AbortController();

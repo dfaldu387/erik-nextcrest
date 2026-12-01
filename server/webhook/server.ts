@@ -5,7 +5,7 @@
 // Required environment variables (set them on the machine that runs the server, never in the browser bundle):
 //   SMARTERCONTACT_WEBHOOK_SECRET  signing secret from the ConnectSI Webhooks tab (starts with whsec_)
 //   SUPABASE_URL                   project URL
-//   SUPABASE_SERVICE_ROLE_KEY      service role key, used only by this server
+//   SUPABASE_SECRET_KEY            secret key (or the older SUPABASE_SERVICE_ROLE_KEY), used only by this server
 //   PORT                           optional, defaults to 8787
 //
 // Smarter Contact must reach this server over HTTPS, so it needs a public URL (a host or a tunnel).
@@ -131,9 +131,9 @@ export function createWebhookServer(deps: Deps) {
 if (process.argv[1]?.endsWith('server.ts')) {
   const secret = process.env.SMARTERCONTACT_WEBHOOK_SECRET;
   const url = process.env.SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY;
+  const key = process.env.SUPABASE_SECRET_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!secret || !url || !key) {
-    console.error('Set SMARTERCONTACT_WEBHOOK_SECRET, SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY before starting the webhook.');
+    console.error('Set SMARTERCONTACT_WEBHOOK_SECRET, SUPABASE_URL and SUPABASE_SECRET_KEY before starting the webhook.');
     process.exit(1);
   }
   const db = createClient(url, key, { auth: { persistSession: false } });

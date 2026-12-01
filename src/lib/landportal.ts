@@ -1,3 +1,4 @@
+import { supabaseUrl, supabasePublishableKey } from '@/lib/env';
 import { supabase } from '@/lib/supabase';
 
 // Client for the Land Portal V2 API (https://api.landportal.com/v2). Calls go through a proxy that attaches the API key.
@@ -11,15 +12,13 @@ const DEV_PROXY = '/api/landportal';
 
 function proxyBase(): string {
   if (import.meta.env.DEV) return DEV_PROXY;
-  const url = import.meta.env.VITE_SUPABASE_URL as string | undefined;
-  return url ? `${url}/functions/v1/landportal` : DEV_PROXY;
+  return supabaseUrl ? `${supabaseUrl}/functions/v1/landportal` : DEV_PROXY;
 }
 
 // The sign-in token of the person using the search, so the Edge Function can check their role.
 async function authHeaders(): Promise<Record<string, string>> {
   const headers: Record<string, string> = {};
-  const publishableKey = import.meta.env.VITE_SUPABASE_PUBLISHABLE_KEY as string | undefined;
-  if (publishableKey) headers.apikey = publishableKey;
+  if (supabasePublishableKey) headers.apikey = supabasePublishableKey;
   if (!supabase) return headers;
   const { data } = await supabase.auth.getSession();
   if (data.session) headers.Authorization = `Bearer ${data.session.access_token}`;

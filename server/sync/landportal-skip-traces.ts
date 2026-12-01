@@ -5,7 +5,7 @@
 //   npm run sync:landportal-skip-traces            saves the results
 //   npm run sync:landportal-skip-traces -- --dry-run   reads and attributes everything, saves nothing
 //
-// Environment (from .env): LANDPORT_V2_API_KEY, SUPABASE_URL, SUPABASE_SERVICE_ROLE_KEY (or SUPABASE_SECRET_KEY).
+// Environment (from .env): LANDPORT_V2_API_KEY, SUPABASE_URL, SUPABASE_SECRET_KEY.
 // Read-only with Land Portal: only GET requests. The output file is downloaded without the API key, because it is a
 // separate download link.
 //
@@ -138,9 +138,9 @@ async function main(): Promise<void> {
   const dryRun = process.argv.includes('--dry-run');
   const apiKey = process.env.LANDPORT_V2_API_KEY;
   const url = process.env.SUPABASE_URL;
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY ?? process.env.SUPABASE_SECRET_KEY;
+  const key = process.env.SUPABASE_SECRET_KEY ?? process.env.SUPABASE_SERVICE_ROLE_KEY;
   if (!apiKey) throw new Error('Set LANDPORT_V2_API_KEY in .env.');
-  if (!url || !key) throw new Error('Set SUPABASE_URL and SUPABASE_SERVICE_ROLE_KEY (or SUPABASE_SECRET_KEY) in .env.');
+  if (!url || !key) throw new Error('Set SUPABASE_URL and SUPABASE_SECRET_KEY in .env.');
 
   const db = createClient(url, key, { auth: { persistSession: false } });
   const jobs = await completedJobIds(db);
