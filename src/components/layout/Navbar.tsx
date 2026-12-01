@@ -1,15 +1,13 @@
-import { useQuery } from '@tanstack/react-query';
-import { Bell, CheckSquare, Menu, Plus, Search } from 'lucide-react';
+import { CheckSquare, Menu, Plus, Search } from 'lucide-react';
 import { useState } from 'react';
 import type { FormEvent } from 'react';
 import { Link, useNavigate, useSearchParams } from 'react-router-dom';
 import { AccountSwitch } from '@/components/layout/AccountSwitch';
+import { NotificationPanel } from '@/components/layout/NotificationPanel';
 import { UserMenu } from '@/components/layout/UserMenu';
 import { DataFreshness } from '@/components/ui/DataFreshness';
 import { useAuth } from '@/lib/auth';
-import { DASHBOARD_STALE_MS } from '@/lib/queryClient';
 import { usePermissions } from '@/lib/permissions';
-import { getDashboardSummary } from '@/services/nextcrestData';
 
 interface NavbarProps {
   onOpenMenu: () => void;
@@ -24,10 +22,6 @@ export function Navbar({ onOpenMenu }: NavbarProps) {
   const { loading: permissionsLoading, canAccess, canWrite } = usePermissions();
   const canImport = !permissionsLoading && canWrite('Data Purchases and Import');
   const canSeeFollowUps = !permissionsLoading && canAccess('Follow-ups and responders');
-
-  // Alerts: follow-ups due, from the same database summary the Overview uses.
-  const alerts = useQuery({ queryKey: ['dashboard-summary'], queryFn: getDashboardSummary, staleTime: DASHBOARD_STALE_MS });
-  const alertCount = alerts.data ? alerts.data.followup_due + alerts.data.wrong_number : 0;
 
   const onSearch = (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();
@@ -75,19 +69,7 @@ export function Navbar({ onOpenMenu }: NavbarProps) {
               <CheckSquare size={16} aria-hidden="true" />
             </Link>
             <span className="h-5 w-px bg-border" aria-hidden="true" />
-            <Link
-              to="/followups"
-              aria-label={alertCount > 0 ? `Alerts: ${alertCount} need attention` : 'Alerts'}
-              title={alertCount > 0 ? `${alertCount} follow-ups and wrong numbers need attention` : 'No alerts'}
-              className="relative flex h-9 w-9 items-center justify-center rounded-r-[10px] text-foreground hover:bg-muted"
-            >
-              <Bell size={16} aria-hidden="true" />
-              {alertCount > 0 && (
-                <span className="absolute -right-1 -top-1.5 flex h-[18px] min-w-[18px] items-center justify-center rounded-full bg-primary px-1 text-[10px] font-bold text-primary-foreground ring-2 ring-card">
-                  {alertCount > 99 ? '99+' : alertCount}
-                </span>
-              )}
-            </Link>
+            <NotificationPanel />
           </div>
         )}
         <span className="mx-0.5 hidden h-6 w-px bg-border sm:block" aria-hidden="true" />

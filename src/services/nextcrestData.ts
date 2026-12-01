@@ -1,3 +1,4 @@
+import type { NotificationInput } from '@/lib/notifications';
 import type { ActivityEvent, DataResult, LandRecord, Market } from '@/data/types';
 import { supabase } from '@/lib/supabase';
 import {
@@ -1153,6 +1154,44 @@ export async function claimExportSubmission(key: string, count: number): Promise
 export async function finishExportSubmission(id: string, taskId: string | null, errorText?: string): Promise<void> {
   if (!supabase) return;
   await supabase.rpc('finish_export_submission', { p_id: id, p_task_id: taskId, p_error: errorText ?? null });
+}
+
+// Things the notification panel shows besides the dashboard counts. Each part fails quietly: a missing piece must
+// never hide the others.
+export async function getNotificationExtras(): Promise<Pick<NotificationInput, 'unreadConversations' | 'systemAlerts' | 'importProblems'>> {
+  const empty = { unreadConversations: 0, systemAlerts: [], importProblems: [] };
+  const client = supabase;
+  if (!client) return empty;
+  const since = new Date(Date.now() - 14 * 86_400_000).toISOString();
+  const [sync, alerts, imports] = await Promise.allSettled([
+    client.from('sc_sync_state').select('value').eq('key', 'last_cycle').maybeSingle(),
+    client.from('app_alerts').select('id,kind,message').is('resolved_at', null).order('created_at', { ascending: false }).limit(5),
+    client
+      .from('import_batches')
+      .select('id,filename,status,failed_rows')
+      .in('status', ['failed', 'completed_with_errors'])
+      .gte('created_at', since)
+      .order('created_at', { ascending: false })
+      .limit(5),
+  ]);
+  let unread = 0;
+  if (sync.status === 'fulfilled') {
+    const inbox = (sync.value.data?.value as { inbox?: Record<string, { unread?: number }> } | undefined)?.inbox ?? {};
+    unread = Object.values(inbox).reduce((sum, account) => sum + (account.unread ?? 0), 0);
+  }
+  return {
+    unreadConversations: unread,
+    systemAlerts: alerts.status === 'fulfilled' ? ((alerts.value.data ?? []) as Array<{ id: string; kind: string; message: string }>) : [],
+    importProblems:
+      imports.status === 'fulfilled'
+        ? ((imports.value.data ?? []) as Array<{ id: string; filename: string; status: string; failed_rows: number | null }>).map((b) => ({
+            id: b.id,
+            filename: b.filename,
+            status: b.status,
+            failedRows: b.failed_rows ?? 0,
+          }))
+        : [],
+  };
 }
 
 export interface DashboardSummary {
