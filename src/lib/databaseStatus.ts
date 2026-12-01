@@ -21,6 +21,11 @@ export async function checkDatabase(): Promise<DatabaseStatus> {
     });
     if (response.status === 404) return { state: 'tables-missing' };
     if (response.ok) return { state: 'connected' };
+    // The signed-out role has no table access by design, so "permission denied" (42501) means the database answered.
+    if (response.status === 401 || response.status === 403) {
+      const body = await response.json().catch(() => null);
+      if (body && typeof body === 'object' && (body as { code?: string }).code === '42501') return { state: 'connected' };
+    }
     return { state: 'unreachable', reason: `HTTP ${response.status}` };
   } catch (error) {
     const reason = error instanceof Error && error.name === 'AbortError' ? 'timed out' : 'network error';
