@@ -14,7 +14,7 @@ const badge: Record<BadgeState, { label: string; tone: string; hint: string }> =
   connected: {
     label: 'Database connected',
     tone: 'border-green-300 bg-green-50 text-green-900 dark:border-green-800 dark:bg-green-950 dark:text-green-200',
-    hint: 'The database answers. Screens show data once they are wired to it.',
+    hint: 'The database answers.',
   },
   'tables-missing': {
     label: 'Connected, tables missing',
@@ -46,14 +46,22 @@ export function DataFreshness() {
   const detail = state === 'unreachable' && data?.state === 'unreachable' ? ` (${data.reason})` : '';
   const view = badge[state];
 
+  // Healthy is a quiet green dot (details on hover). Anything else shows a labelled pill, so a problem is noticed.
+  if (state === 'connected') {
+    return (
+      <div role="status" className="flex h-9 w-6 items-center justify-center" title={`${view.label}. ${view.hint}`}>
+        <span className="relative flex h-2.5 w-2.5">
+          <span className="absolute inline-flex h-full w-full rounded-full bg-green-500 opacity-40" />
+          <span className="relative inline-flex h-2.5 w-2.5 rounded-full bg-green-500" />
+        </span>
+        <span className="sr-only">{view.label}</span>
+      </div>
+    );
+  }
   return (
-    <div
-      role="status"
-      className={`hidden items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium sm:flex ${view.tone}`}
-      title={`${view.hint}${detail}`}
-    >
+    <div role="status" className={`flex items-center gap-2 rounded-full border px-3 py-1 text-xs font-medium ${view.tone}`} title={`${view.hint}${detail}`}>
       <Database size={12} aria-hidden="true" />
-      <span>
+      <span className="hidden sm:inline">
         {view.label}
         {detail}
       </span>
