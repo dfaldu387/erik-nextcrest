@@ -36,3 +36,8 @@ docs/**/*.html
 
 # Postman collections are not pushed
 postman/
+
+# Test files are not pushed
+tests/
+*.test.ts
+*.test.tsx
