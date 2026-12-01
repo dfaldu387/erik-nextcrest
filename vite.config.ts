@@ -17,9 +17,11 @@ const LANDPORT_ROUTES: { pattern: RegExp; methods: string[] }[] = [
   { pattern: /^\/filter-data\/filters\/[A-Za-z0-9_]+\/values$/, methods: ['GET'] },
   { pattern: /^\/exports$/, methods: ['GET', 'POST'] },
   { pattern: /^\/exports\/[A-Za-z0-9_-]+$/, methods: ['GET'] },
+  { pattern: /^\/skip-traces$/, methods: ['GET', 'POST'] },
+  { pattern: /^\/skip-traces\/[A-Za-z0-9_-]+$/, methods: ['GET'] },
 ];
 
-const MAX_BODY_BYTES = 1_000_000;
+const MAX_BODY_BYTES = 3_000_000; // a skip-trace order of 5,000 owners is about 2 MB
 
 function readBody(req: IncomingMessage): Promise<string> {
   return new Promise((resolve, reject) => {

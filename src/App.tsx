@@ -11,6 +11,7 @@ import { DataPurchases } from '@/pages/DataPurchases';
 import { DataPurchaseDetail } from '@/pages/DataPurchaseDetail';
 import { CheckBeforeBuying } from '@/pages/CheckBeforeBuying';
 import { SearchAndBuy } from '@/pages/SearchAndBuy';
+import { SkipTrace } from '@/pages/SkipTrace';
 import { DuplicateChecker } from '@/pages/DuplicateChecker';
 import { FollowUpQueue } from '@/pages/FollowUpQueue';
 import { ImportExport } from '@/pages/ImportExport';
@@ -48,6 +49,7 @@ function App() {
             <Route path="/purchases/:id" element={<AllAccountsOnly name="Data Purchases"><DataPurchaseDetail /></AllAccountsOnly>} />
             <Route path="/check-before-buying" element={<AllAccountsOnly name="Check Before Buying"><CheckBeforeBuying /></AllAccountsOnly>} />
             <Route path="/search-buy" element={<AllAccountsOnly name="Search &amp; Buy"><SearchAndBuy /></AllAccountsOnly>} />
+            <Route path="/skip-trace" element={<AllAccountsOnly name="Skip Trace"><SkipTrace /></AllAccountsOnly>} />
             <Route path="/duplicates" element={<AllAccountsOnly name="Duplicate Checker"><DuplicateChecker /></AllAccountsOnly>} />
             <Route path="/lists" element={<Lists />} />
             <Route path="/campaigns" element={<Campaigns />} />

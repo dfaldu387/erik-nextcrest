@@ -11,6 +11,7 @@ import { normalizePhone } from '@/lib/campaignExport';
 import { DEFAULT_FOLLOW_UP_RULES, getFollowUpRules, setFollowUpRules, type FollowUpRules } from '@/lib/followUp';
 import { chunk, type PropertyInsert } from '@/lib/importCommit';
 import type { PhoneLink } from '@/lib/phones';
+import type { MarketingRow } from '@/lib/marketingHistory';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { InboxFilters } from '@/lib/inboxFilters';
 import { runQueue, withRetry } from '@/lib/insertQueue';
@@ -25,22 +26,39 @@ function wrap<T>(data: T, source: DataResult<T>['source']): Promise<DataResult<T
   return Promise.resolve({ data, source, fetchedAt: new Date().toISOString() });
 }
 
-// PostgREST returns at most 1000 rows per request, so read the table page by page.
-async function fetchAllProperties(): Promise<PropertyRow[]> {
+// PostgREST returns at most 1000 rows per request, so read the table page by page. Each page takes a couple of seconds
+// with row-level security on, so pages are requested a few at a time (not many, so the small startup requests are never queued behind them) instead of one after another. The rows stay in id order.
+const PROPERTY_PAGES_AT_ONCE = 3;
+
+async function fetchPropertyPage(from: number): Promise<PropertyRow[]> {
   if (!supabase) return [];
-  const rows: PropertyRow[] = [];
-  for (let from = 0; ; from += PAGE_SIZE) {
-    const { data, error } = await supabase
-      .from('properties')
-      .select(
-        'id,internal_id,apn_raw,state,county,zip_code,acreage,owner_name,owner_type,marketing_status,total_contacts,last_contacted_at,first_acquired_at,created_at,property_owners(phone_numbers),property_phones(phone_numbers(phone_number))',
-      )
-      .order('id')
-      .range(from, from + PAGE_SIZE - 1);
-    if (error) throw new Error(`Could not load properties: ${error.message}`);
-    const page = (data ?? []) as unknown as PropertyRow[];
-    rows.push(...page);
-    if (page.length < PAGE_SIZE) break;
+  const { data, error } = await supabase
+    .from('properties')
+    .select(
+      'id,internal_id,apn_raw,state,county,zip_code,acreage,owner_name,owner_type,marketing_status,total_contacts,last_contacted_at,first_acquired_at,created_at,property_owners(phone_numbers),property_phones(phone_numbers(phone_number))',
+    )
+    .order('id')
+    .range(from, from + PAGE_SIZE - 1);
+  if (error) throw new Error(`Could not load properties: ${error.message}`);
+  return (data ?? []) as unknown as PropertyRow[];
+}
+
+// Reads every property. The first page is requested alone, so the first rows arrive as fast as one request allows, then
+// the rest follow a few pages at a time. onChunk is called with each batch of rows as it arrives, in id order.
+async function fetchAllProperties(onChunk?: (rows: PropertyRow[]) => void): Promise<PropertyRow[]> {
+  if (!supabase) return [];
+  const first = await fetchPropertyPage(0);
+  const rows: PropertyRow[] = [...first];
+  onChunk?.(first);
+  if (first.length < PAGE_SIZE) return rows;
+  for (let wave = PAGE_SIZE; ; wave += PROPERTY_PAGES_AT_ONCE * PAGE_SIZE) {
+    const starts = Array.from({ length: PROPERTY_PAGES_AT_ONCE }, (_, i) => wave + i * PAGE_SIZE);
+    const pages = await Promise.all(starts.map(fetchPropertyPage));
+    const got = pages.flat();
+    rows.push(...got);
+    onChunk?.(got);
+    // A short page is the last one. Pages after it come back empty.
+    if (pages.some((page) => page.length < PAGE_SIZE)) break;
   }
   return rows;
 }
@@ -71,14 +89,50 @@ export async function getCountyMarket(state: string, county: string): Promise<{ 
 
 let recordsCache: Promise<LandRecord[]> | null = null;
 
+// The records loaded so far, while the full load is still running. Pages that only display data may show these right
+// away; anything that exports, checks duplicates or changes records waits for the complete list (getRecords).
+export interface RecordProgress {
+  records: LandRecord[];
+  complete: boolean;
+  fetchedAt: string;
+}
+
+let recordProgress: RecordProgress = { records: [], complete: false, fetchedAt: new Date(0).toISOString() };
+const recordProgressListeners = new Set<() => void>();
+
+function setRecordProgress(next: Omit<RecordProgress, 'fetchedAt'>): void {
+  recordProgress = { ...next, fetchedAt: new Date().toISOString() };
+  for (const listener of recordProgressListeners) listener();
+}
+
+export function subscribeRecordProgress(listener: () => void): () => void {
+  recordProgressListeners.add(listener);
+  return () => {
+    recordProgressListeners.delete(listener);
+  };
+}
+
+export function getRecordProgress(): RecordProgress {
+  return recordProgress;
+}
+
 // Called when the signed-in user changes, so rows loaded for one user are not shown to another.
 export function clearRecordsCache(): void {
   recordsCache = null;
+  setRecordProgress({ records: [], complete: false });
 }
 
 async function loadRecords(): Promise<LandRecord[]> {
   if (!recordsCache) {
-    recordsCache = fetchAllProperties().then((rows) => rows.map(toLandRecord));
+    const mapped: LandRecord[] = [];
+    setRecordProgress({ records: [], complete: false });
+    recordsCache = fetchAllProperties((chunk) => {
+      mapped.push(...chunk.map(toLandRecord));
+      setRecordProgress({ records: [...mapped], complete: false });
+    }).then(() => {
+      setRecordProgress({ records: mapped, complete: true });
+      return mapped;
+    });
     // Do not keep a failed load: the next request should try again.
     recordsCache.catch(() => {
       recordsCache = null;
@@ -642,6 +696,7 @@ export interface ImportBatchRecord {
   id: string;
   created_at: string;
   filename: string;
+  tags: string[];
   purchase_date: string;
   total_rows: number;
   new_rows: number;
@@ -763,6 +818,8 @@ export async function commitImport(args: {
   counts: ImportCounts;
   buildRows: (batchId: string) => PropertyInsert[];
   phones?: Map<string, PhoneLink[]>;
+  // Labels for this upload, such as "Lafayette 2026" or "direct mail wave 3". Kept on the batch (migration 066).
+  tags?: string[];
   sourceFiles?: { name: string; csv: string }[];
   onProgress?: (done: number, total: number) => void;
 }): Promise<CommitResult> {
@@ -785,6 +842,7 @@ export async function commitImport(args: {
       invalid_rows: args.counts.invalid,
       missing_apn_rows: args.counts.missingApn,
       status: 'processing',
+      tags: args.tags ?? [],
       // The raw CSV text is kept only for modest batches. Large ones would make this one insert time out.
       has_source_file: keepSourceFiles,
       source_files: keepSourceFiles ? args.sourceFiles : null,
@@ -865,7 +923,7 @@ export async function listImportBatches(limit = 50): Promise<ImportBatchRecord[]
   const { data, error } = await supabase
     .from('import_batches')
     .select(
-      'id,created_at,filename,purchase_date,total_rows,new_rows,existing_rows,duplicate_rows,invalid_rows,missing_apn_rows,committed_rows,failed_rows,status,error_summary,has_source_file',
+      'id,created_at,filename,tags,purchase_date,total_rows,new_rows,existing_rows,duplicate_rows,invalid_rows,missing_apn_rows,committed_rows,failed_rows,status,error_summary,has_source_file',
     )
     .order('created_at', { ascending: false })
     .limit(limit);
@@ -959,6 +1017,101 @@ export async function listSmarterContactRuns(limit = 50): Promise<SmarterContact
   return (data ?? []) as SmarterContactRun[];
 }
 
+export interface MarketingImportResult {
+  applied: boolean;
+  run_id: string | null;
+  rows_total: number;
+  rows_matched: number;
+  rows_review: number;
+  events_added: number;
+  contacts_linked: number;
+  phones_linked: number;
+  review: SmarterContactReviewRow[];
+}
+
+// Matches a marketing export from any platform to properties. apply = false only previews; apply = true saves
+// (marketing_platform_import in supabase/migrations/067_owners_and_marketing_platforms.sql).
+export async function runMarketingImport(args: {
+  filename: string;
+  platform: string;
+  channel: string;
+  campaign: string;
+  tags: string[];
+  rows: MarketingRow[];
+  apply: boolean;
+}): Promise<MarketingImportResult> {
+  if (!supabase) throw new Error('The database is not connected, so the history cannot be checked.');
+  const { data, error } = await supabase.rpc('marketing_platform_import', {
+    p_filename: args.filename,
+    p_platform: args.platform,
+    p_channel: args.channel,
+    p_campaign: args.campaign,
+    p_tags: args.tags,
+    p_rows: args.rows,
+    p_apply: args.apply,
+  });
+  if (error) throw new Error(`The marketing history could not be ${args.apply ? 'saved' : 'checked'}: ${error.message}`);
+  return data as MarketingImportResult;
+}
+
+export interface MarketingRun {
+  id: string;
+  created_at: string;
+  filename: string;
+  platform: string;
+  channel: string;
+  campaign_name: string | null;
+  tags: string[];
+  rows_total: number;
+  rows_matched: number;
+  rows_review: number;
+  events_added: number;
+}
+
+// Saved marketing uploads from every platform, newest first (marketing_import_runs, migration 067).
+export async function listMarketingRuns(limit = 50): Promise<MarketingRun[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from('marketing_import_runs')
+    .select('id,created_at,filename,platform,channel,campaign_name,tags,rows_total,rows_matched,rows_review,events_added')
+    .order('created_at', { ascending: false })
+    .limit(limit);
+  if (error) throw new Error(`Could not load marketing uploads: ${error.message}`);
+  return (data ?? []) as MarketingRun[];
+}
+
+export interface OwnerStack {
+  ownerKey: string;
+  ownerName: string;
+  mailingCity: string;
+  mailingState: string;
+  properties: number;
+  counties: number;
+  states: number;
+  acres: number;
+  lastContactedAt: string | null;
+  skipTraced: boolean;
+}
+
+// Owners with several properties, across counties and states (owner_stacks, migration 067). Most properties first.
+export async function getOwnerStacks(minProperties = 2, limit = 200): Promise<OwnerStack[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase.rpc('owner_stacks', { p_min_properties: minProperties, p_limit: limit });
+  if (error) throw new Error(`Could not load owner stacks: ${error.message}`);
+  return ((data ?? []) as Record<string, unknown>[]).map((row) => ({
+    ownerKey: row.owner_key as string,
+    ownerName: (row.owner_name as string | null) ?? '',
+    mailingCity: (row.mailing_city as string | null) ?? '',
+    mailingState: (row.mailing_state as string | null) ?? '',
+    properties: Number(row.property_count),
+    counties: Number(row.county_count),
+    states: Number(row.state_count),
+    acres: Number(row.total_acres ?? 0),
+    lastContactedAt: (row.last_contacted_at as string | null) ?? null,
+    skipTraced: row.skip_traced === true,
+  }));
+}
+
 // The uploaded files saved with an import batch, as they were read (name and CSV text).
 export async function getImportBatchFiles(batchId: string): Promise<{ name: string; csv: string }[]> {
   if (!supabase) throw new Error('The database is not connected.');
@@ -980,6 +1133,26 @@ export async function discardImportBatch(batchId: string): Promise<{ properties:
   const result = data as { properties_removed: number; batches_removed: number };
   if (result.batches_removed !== 1) throw new Error('The import was not removed. Check that your account can discard imports.');
   return { properties: result.properties_removed };
+}
+
+export interface ExportClaim {
+  claimed: boolean;
+  id: string;
+  status?: 'pending' | 'submitted' | 'failed';
+  task_id?: string | null;
+}
+
+// Reserves a selection before it is bought. A second request for the same selection is told who has it.
+export async function claimExportSubmission(key: string, count: number): Promise<ExportClaim> {
+  if (!supabase) throw new Error('The database is not connected.');
+  const { data, error } = await supabase.rpc('claim_export_submission', { p_key: key, p_count: count });
+  if (error) throw new Error(`The export could not be reserved: ${error.message}`);
+  return data as ExportClaim;
+}
+
+export async function finishExportSubmission(id: string, taskId: string | null, errorText?: string): Promise<void> {
+  if (!supabase) return;
+  await supabase.rpc('finish_export_submission', { p_id: id, p_task_id: taskId, p_error: errorText ?? null });
 }
 
 export interface DashboardSummary {
@@ -1277,17 +1450,18 @@ export interface OwnerProperty {
   lastContactedAt: string | null;
 }
 
-// The other properties of the same owner name (owner_name_key, migration 044), not including this one.
+// The other properties of the same owner: same name AND mailing address (owner_key, migration 048), not including this one.
+// Name alone is not enough, because different owners share common names. Properties with no mailing address have no key.
 export async function getOwnerProperties(propertyId: string): Promise<OwnerProperty[]> {
   if (!supabase) return [];
-  const { data: self, error: selfError } = await supabase.from('properties').select('owner_name_key').eq('id', propertyId).maybeSingle();
+  const { data: self, error: selfError } = await supabase.from('properties').select('owner_key').eq('id', propertyId).maybeSingle();
   if (selfError) throw new Error(`Could not load the owner: ${selfError.message}`);
-  const key = self?.owner_name_key as string | null | undefined;
+  const key = self?.owner_key as string | null | undefined;
   if (!key) return [];
   const { data, error } = await supabase
     .from('properties')
     .select('id,apn_raw,internal_id,county,state,acreage,marketing_status,total_contacts,last_contacted_at')
-    .eq('owner_name_key', key)
+    .eq('owner_key', key)
     .neq('id', propertyId)
     .order('apn_raw')
     .limit(50);
@@ -1301,6 +1475,105 @@ export async function getOwnerProperties(propertyId: string): Promise<OwnerPrope
     marketingStatus: (row.marketing_status as string | null) ?? '',
     timesContacted: Number(row.total_contacts ?? 0),
     lastContactedAt: (row.last_contacted_at as string | null) ?? null,
+  }));
+}
+
+export interface OwnerSkipTracePhone {
+  phone: string;
+  rank: number;
+  lineType: string | null;
+  dncFlags: string[];
+}
+
+export interface OwnerSkipTrace {
+  // False when this owner has no skip trace on record, or when the signed-in role cannot read skip-trace data.
+  traced: boolean;
+  outcome: 'matched' | 'no_match' | null;
+  skipTraceJobId: string | null;
+  tracedAt: string | null;
+  phones: OwnerSkipTracePhone[];
+}
+
+// The latest skip trace for this property's owner (owner_key), with its phones. Admins and data managers only (migration 066).
+export async function getOwnerSkipTrace(propertyId: string): Promise<OwnerSkipTrace> {
+  const none: OwnerSkipTrace = { traced: false, outcome: null, skipTraceJobId: null, tracedAt: null, phones: [] };
+  if (!supabase) return none;
+  const { data: self, error: selfError } = await supabase.from('properties').select('owner_key').eq('id', propertyId).maybeSingle();
+  if (selfError) throw new Error(`Could not load the skip trace: ${selfError.message}`);
+  const key = self?.owner_key as string | null | undefined;
+  if (!key) return none;
+
+  const { data: results, error: resultsError } = await supabase
+    .from('skip_trace_results')
+    .select('skip_trace_job_id,outcome,traced_at')
+    .eq('owner_key', key)
+    .order('traced_at', { ascending: false, nullsFirst: false })
+    .limit(1);
+  if (resultsError) throw new Error(`Could not load the skip trace: ${resultsError.message}`);
+  const latest = (results ?? [])[0];
+  if (!latest) return none;
+
+  const jobId = latest.skip_trace_job_id as string;
+  const { data: phoneRows, error: phoneError } = await supabase
+    .from('skip_trace_phones')
+    .select('phone_number,phone_rank,line_type,dnc_flags')
+    .eq('owner_key', key)
+    .eq('skip_trace_job_id', jobId)
+    .order('phone_rank');
+  if (phoneError) throw new Error(`Could not load the skip-trace phones: ${phoneError.message}`);
+
+  return {
+    traced: true,
+    outcome: latest.outcome as 'matched' | 'no_match',
+    skipTraceJobId: jobId,
+    tracedAt: (latest.traced_at as string | null) ?? null,
+    phones: (phoneRows ?? []).map((row) => ({
+      phone: row.phone_number as string,
+      rank: Number(row.phone_rank),
+      lineType: (row.line_type as string | null) ?? null,
+      dncFlags: (row.dnc_flags as string[] | null) ?? [],
+    })),
+  };
+}
+
+// Pre-order check: which of these owner keys already have a skip trace on record? Used before ordering a new one,
+// so an owner is never paid for twice. Asks the database in chunks.
+export async function alreadySkipTracedOwnerKeys(keys: string[]): Promise<Set<string>> {
+  const traced = new Set<string>();
+  if (!supabase || keys.length === 0) return traced;
+  for (const part of chunk(keys, 200)) {
+    const { data, error } = await supabase.rpc('skip_traced_owner_keys', { p_keys: part });
+    if (error) throw new Error(`The skip-trace check could not run: ${error.message}`);
+    for (const row of (data ?? []) as { owner_key: string }[]) traced.add(row.owner_key);
+  }
+  return traced;
+}
+
+export interface PropertyChange {
+  changedAt: string;
+  field: string;
+  oldValue: string | null;
+  newValue: string | null;
+  changedBy: string | null;
+}
+
+// Status and owner changes for one property, newest first (migration 066). Nothing here is ever edited or deleted.
+export async function getPropertyChanges(propertyId: string): Promise<PropertyChange[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from('property_change_history')
+    .select('changed_at,field,old_value,new_value,changed_by')
+    .eq('property_id', propertyId)
+    .order('changed_at', { ascending: false })
+    .order('id', { ascending: false })
+    .limit(200);
+  if (error) throw new Error(`Could not load the change history: ${error.message}`);
+  return (data ?? []).map((row) => ({
+    changedAt: row.changed_at as string,
+    field: row.field as string,
+    oldValue: (row.old_value as string | null) ?? null,
+    newValue: (row.new_value as string | null) ?? null,
+    changedBy: (row.changed_by as string | null) ?? null,
   }));
 }
 
@@ -1320,4 +1593,408 @@ export async function addPhoneToDoNotCall(phone: string): Promise<void> {
     .from('phone_suppressions')
     .upsert({ phone_number_id: data.id, suppression_type: 'dnc', source: 'inbox' }, { onConflict: 'phone_number_id,suppression_type', ignoreDuplicates: true });
   if (error) throw new Error(`The Do Not Call entry could not be saved: ${error.message}`);
+}
+
+// ---------- Skip-trace ordering (migration 070) ----------
+
+export type SkipStatus = 'new' | 'traced' | 'pending';
+
+export interface SkipCandidateRow {
+  ownerKey: string;
+  ownerName: string;
+  mailingAddress: string;
+  mailingCity: string;
+  mailingState: string;
+  mailingZip: string;
+  propertyId: string;
+  apn: string;
+  propertyAddress: string;
+  propertyCity: string;
+  propertyState: string;
+  propertyZip: string;
+  county: string;
+  acres: number;
+  ownerProperties: number;
+  skipStatus: SkipStatus;
+  totalOwners: number;
+}
+
+const text = (value: unknown): string => (typeof value === 'string' ? value : value == null ? '' : String(value));
+
+// One row per owner with a full mailing address, and whether the owner is already traced, pending, or new
+// (skip_trace_candidates). New owners come first. Admins, owners and data managers only.
+export async function getSkipTraceCandidates(state: string | null, county: string | null, limit = 2000): Promise<SkipCandidateRow[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase.rpc('skip_trace_candidates', { p_state: state, p_county: county, p_limit: limit });
+  if (error) throw new Error(`Could not load the owners: ${error.message}`);
+  return ((data ?? []) as Record<string, unknown>[]).map((r) => ({
+    ownerKey: text(r.owner_key),
+    ownerName: text(r.owner_name),
+    mailingAddress: text(r.mailing_address),
+    mailingCity: text(r.mailing_city),
+    mailingState: text(r.mailing_state),
+    mailingZip: text(r.mailing_zip),
+    propertyId: text(r.property_id),
+    apn: text(r.apn),
+    propertyAddress: text(r.property_address),
+    propertyCity: text(r.property_city),
+    propertyState: text(r.property_state),
+    propertyZip: text(r.property_zip),
+    county: text(r.county),
+    acres: Number(r.acres ?? 0),
+    ownerProperties: Number(r.owner_properties ?? 0),
+    skipStatus: (r.skip_status as SkipStatus) ?? 'new',
+    totalOwners: Number(r.total_owners ?? 0),
+  }));
+}
+
+// Saves an order after Land Portal accepted it, with the owners in it (record_skip_trace_order).
+export async function recordSkipTraceOrder(args: {
+  jobId: string;
+  testMode: boolean;
+  tokensLeft: number | null;
+  owners: { owner_key: string; property_id: string }[];
+}): Promise<string> {
+  if (!supabase) throw new Error('The database is not connected, so the order cannot be recorded.');
+  const { data, error } = await supabase.rpc('record_skip_trace_order', {
+    p_job_id: args.jobId,
+    p_test_mode: args.testMode,
+    p_tokens_left: args.tokensLeft,
+    p_owners: args.owners,
+  });
+  if (error) throw new Error(`The order could not be recorded: ${error.message}`);
+  return data as string;
+}
+
+export interface SkipTraceOrderRow {
+  id: string;
+  createdAt: string;
+  jobId: string;
+  testMode: boolean;
+  ownerCount: number;
+  tokensLeft: number | null;
+  // From the Land Portal order history, once it has been synced.
+  status: string | null;
+  successRows: number | null;
+  noMatchRows: number | null;
+}
+
+// Orders placed from the app, newest first, with their Land Portal status when the order history has been synced.
+export async function listSkipTraceOrders(limit = 30): Promise<SkipTraceOrderRow[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from('skip_trace_orders')
+    .select('id,created_at,landportal_job_id,test_mode,owner_count,tokens_left')
+    .order('created_at', { ascending: false })
+    .limit(limit);
+  if (error) throw new Error(`Could not load the skip-trace orders: ${error.message}`);
+  const orders = (data ?? []) as Record<string, unknown>[];
+  if (orders.length === 0) return [];
+  const history = await supabase
+    .from('landportal_order_history')
+    .select('id,status,success_rows,no_match_rows')
+    .in('id', orders.map((o) => `skip_trace:${text(o.landportal_job_id)}`));
+  const byId = new Map(((history.data ?? []) as Record<string, unknown>[]).map((h) => [text(h.id), h]));
+  return orders.map((o) => {
+    const h = byId.get(`skip_trace:${text(o.landportal_job_id)}`);
+    return {
+      id: text(o.id),
+      createdAt: text(o.created_at),
+      jobId: text(o.landportal_job_id),
+      testMode: o.test_mode === true,
+      ownerCount: Number(o.owner_count ?? 0),
+      tokensLeft: o.tokens_left == null ? null : Number(o.tokens_left),
+      status: h ? text(h.status) : null,
+      successRows: h && h.success_rows != null ? Number(h.success_rows) : null,
+      noMatchRows: h && h.no_match_rows != null ? Number(h.no_match_rows) : null,
+    };
+  });
+}
+
+// ---------- Unified marketing timeline (migration 069) ----------
+
+export interface MarketingTimelineRow {
+  occurredAt: string | null;
+  propertyId: string;
+  apn: string;
+  platform: string;
+  channel: string;
+  direction: string;
+  campaign: string | null;
+  phone: string | null;
+  detail: string | null;
+}
+
+// Every outreach to a property across platforms, newest first. With includeOwner it also covers the same owner's other
+// properties, so a person is not contacted twice through different parcels (property_marketing_timeline).
+export async function getMarketingTimeline(propertyId: string, includeOwner = true): Promise<MarketingTimelineRow[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase.rpc('property_marketing_timeline', { p_property_id: propertyId, p_include_owner: includeOwner, p_limit: 300 });
+  if (error) throw new Error(`Could not load the marketing history: ${error.message}`);
+  return ((data ?? []) as Record<string, unknown>[]).map((r) => ({
+    occurredAt: (r.occurred_at as string | null) ?? null,
+    propertyId: text(r.property_id),
+    apn: text(r.apn),
+    platform: text(r.platform),
+    channel: text(r.channel),
+    direction: text(r.direction),
+    campaign: (r.campaign as string | null) ?? null,
+    phone: (r.phone as string | null) ?? null,
+    detail: (r.detail as string | null) ?? null,
+  }));
+}
+
+// ---------- Audit log (migration 069) ----------
+
+export interface AuditLogRow {
+  id: string;
+  at: string;
+  user: string;
+  action: string;
+  entityType: string | null;
+  entityId: string | null;
+  before: Record<string, unknown> | null;
+  after: Record<string, unknown> | null;
+  source: string | null;
+}
+
+// The newest audit log rows. Only admins and owners can read the log; anyone else gets an empty list.
+export async function listAuditLog(limit = 100): Promise<AuditLogRow[]> {
+  if (!supabase) return [];
+  const [log, people] = await Promise.all([
+    supabase.from('activity_logs').select('id,created_at,user_id,action,entity_type,entity_id,before_values,after_values,source').order('created_at', { ascending: false }).limit(limit),
+    supabase.from('profiles').select('id,full_name,email'),
+  ]);
+  if (log.error) throw new Error(`Could not load the audit log: ${log.error.message}`);
+  const who = new Map(((people.data ?? []) as { id: string; full_name: string | null; email: string }[]).map((p) => [p.id, p.full_name || p.email]));
+  return ((log.data ?? []) as Record<string, unknown>[]).map((r) => ({
+    id: text(r.id),
+    at: text(r.created_at),
+    user: typeof r.user_id === 'string' ? (who.get(r.user_id) ?? 'Someone') : 'System',
+    action: text(r.action),
+    entityType: (r.entity_type as string | null) ?? null,
+    entityId: (r.entity_id as string | null) ?? null,
+    before: (r.before_values as Record<string, unknown> | null) ?? null,
+    after: (r.after_values as Record<string, unknown> | null) ?? null,
+    source: (r.source as string | null) ?? null,
+  }));
+}
+
+// ---------- Skip-trace file import (migration 071) ----------
+
+export interface SkipTraceImportResult {
+  applied: boolean;
+  already_imported: boolean;
+  rows_total: number;
+  via_column: number;
+  via_parcel: number;
+  via_name_address: number;
+  unmatched: number;
+  owners: number;
+  owners_with_phone: number;
+  owners_already_traced: number;
+  phones: number;
+  phones_added: number;
+}
+
+// Matches a skip-trace output file to owners and, with apply, saves its phones (skip_trace_import). Nothing is written
+// without apply. Admins, owners and data managers only.
+export async function runSkipTraceImport(args: {
+  filename: string;
+  provider: string;
+  jobId: string;
+  rows: import('@/lib/skipTraceFile').ImportRow[];
+  apply: boolean;
+}): Promise<SkipTraceImportResult> {
+  if (!supabase) throw new Error('The database is not connected, so the file cannot be checked.');
+  const { data, error } = await supabase.rpc('skip_trace_import', {
+    p_filename: args.filename,
+    p_provider: args.provider,
+    p_job_id: args.jobId,
+    p_rows: args.rows,
+    p_apply: args.apply,
+  });
+  if (error) throw new Error(`The skip-trace file could not be ${args.apply ? 'saved' : 'checked'}: ${error.message}`);
+  return data as SkipTraceImportResult;
+}
+
+export interface SkipTraceImportRow {
+  id: string;
+  createdAt: string;
+  filename: string;
+  provider: string;
+  rowsTotal: number;
+  rowsMatched: number;
+  rowsUnmatched: number;
+  owners: number;
+  phonesAdded: number;
+}
+
+// Saved skip-trace files, newest first.
+export async function listSkipTraceImports(limit = 20): Promise<SkipTraceImportRow[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from('skip_trace_imports')
+    .select('id,created_at,filename,provider,rows_total,rows_matched,rows_unmatched,owners,phones_added')
+    .order('created_at', { ascending: false })
+    .limit(limit);
+  if (error) throw new Error(`Could not load the skip-trace files: ${error.message}`);
+  return ((data ?? []) as Record<string, unknown>[]).map((r) => ({
+    id: text(r.id),
+    createdAt: text(r.created_at),
+    filename: text(r.filename),
+    provider: text(r.provider),
+    rowsTotal: Number(r.rows_total ?? 0),
+    rowsMatched: Number(r.rows_matched ?? 0),
+    rowsUnmatched: Number(r.rows_unmatched ?? 0),
+    owners: Number(r.owners ?? 0),
+    phonesAdded: Number(r.phones_added ?? 0),
+  }));
+}
+
+// ---------- Lead status history and combined upload log (migration 072) ----------
+
+export interface LeadHistoryRow {
+  changedAt: string;
+  contactId: string;
+  contactName: string;
+  propertyId: string;
+  apn: string;
+  added: string[];
+  removed: string[];
+  labelsAfter: string[];
+  source: 'sync' | 'app';
+}
+
+// Changes to the SmarterContact labels (lead status) of the conversations linked to a property, and with includeOwner to
+// the same owner's other properties. Newest first (property_lead_history).
+export async function getLeadHistory(propertyId: string, includeOwner = true): Promise<LeadHistoryRow[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase.rpc('property_lead_history', { p_property_id: propertyId, p_include_owner: includeOwner, p_limit: 300 });
+  if (error) throw new Error(`Could not load the lead status history: ${error.message}`);
+  return ((data ?? []) as Record<string, unknown>[]).map((r) => ({
+    changedAt: text(r.changed_at),
+    contactId: text(r.contact_id),
+    contactName: text(r.contact_name),
+    propertyId: text(r.property_id),
+    apn: text(r.apn),
+    added: (r.added as string[] | null) ?? [],
+    removed: (r.removed as string[] | null) ?? [],
+    labelsAfter: (r.labels_after as string[] | null) ?? [],
+    source: r.source === 'app' ? 'app' : 'sync',
+  }));
+}
+
+export type UploadKind = 'property_import' | 'smartercontact_history' | 'marketing_platform' | 'skip_trace_file';
+
+export interface UploadHistoryRow {
+  kind: UploadKind;
+  refId: string;
+  createdAt: string;
+  user: string;
+  filename: string;
+  source: string;
+  tags: string[];
+  rowsTotal: number;
+  rowsSaved: number;
+  status: string;
+}
+
+// Every file ever saved, of every kind, newest first (the upload_history view). Each role sees the kinds it may read.
+export async function listUploadHistory(limit = 100): Promise<UploadHistoryRow[]> {
+  if (!supabase) return [];
+  const [log, people] = await Promise.all([
+    supabase.from('upload_history').select('kind,ref_id,created_at,created_by,filename,source,tags,rows_total,rows_saved,status').order('created_at', { ascending: false }).limit(limit),
+    supabase.from('profiles').select('id,full_name,email'),
+  ]);
+  if (log.error) throw new Error(`Could not load the upload log: ${log.error.message}`);
+  const who = new Map(((people.data ?? []) as { id: string; full_name: string | null; email: string }[]).map((p) => [p.id, p.full_name || p.email]));
+  return ((log.data ?? []) as Record<string, unknown>[]).map((r) => ({
+    kind: r.kind as UploadKind,
+    refId: text(r.ref_id),
+    createdAt: text(r.created_at),
+    user: typeof r.created_by === 'string' ? (who.get(r.created_by) ?? 'Someone') : 'System',
+    filename: text(r.filename),
+    source: text(r.source),
+    tags: (r.tags as string[] | null) ?? [],
+    rowsTotal: Number(r.rows_total ?? 0),
+    rowsSaved: Number(r.rows_saved ?? 0),
+    status: text(r.status),
+  }));
+}
+
+// ---------- Automatic skip-trace sync (migration 074) ----------
+
+export interface SkipTraceSyncStatus {
+  lastCheckedAt: string | null;
+  loaded: number;
+  skipped: number;
+  failed: number;
+  recent: { jobId: string; status: 'loaded' | 'skipped' | 'failed'; note: string | null; checkedAt: string }[];
+}
+
+// What the scheduled sync has handled so far (skip_trace_sync_log). Admins, owners and data managers only.
+export async function getSkipTraceSyncStatus(): Promise<SkipTraceSyncStatus> {
+  const empty: SkipTraceSyncStatus = { lastCheckedAt: null, loaded: 0, skipped: 0, failed: 0, recent: [] };
+  if (!supabase) return empty;
+  const { data, error } = await supabase.from('skip_trace_sync_log').select('job_id,status,note,checked_at').order('checked_at', { ascending: false }).limit(500);
+  if (error) throw new Error(`Could not load the sync status: ${error.message}`);
+  const rows = (data ?? []) as { job_id: string; status: 'loaded' | 'skipped' | 'failed'; note: string | null; checked_at: string }[];
+  return {
+    lastCheckedAt: rows[0]?.checked_at ?? null,
+    loaded: rows.filter((r) => r.status === 'loaded').length,
+    skipped: rows.filter((r) => r.status === 'skipped').length,
+    failed: rows.filter((r) => r.status === 'failed').length,
+    recent: rows.slice(0, 5).map((r) => ({ jobId: r.job_id, status: r.status, note: r.note, checkedAt: r.checked_at })),
+  };
+}
+
+export interface SkipTraceSyncResult {
+  ok: boolean;
+  jobsOnAccount: number;
+  waiting: number;
+  loaded: { job: string; rows: number; owners: number; phones: number }[];
+  skipped: { job: string; reason: string }[];
+  failed: { job: string; reason: string }[];
+}
+
+// Runs the sync now, instead of waiting for the next scheduled run (the skiptrace-sync function).
+export async function runSkipTraceSyncNow(): Promise<SkipTraceSyncResult> {
+  if (!supabase) throw new Error('The database is not connected.');
+  const { data, error } = await supabase.functions.invoke('skiptrace-sync', { body: {} });
+  if (error) throw new Error(`The check could not run: ${error.message}`);
+  const result = data as SkipTraceSyncResult & { error?: string };
+  if (!result?.ok) throw new Error(result?.error ?? 'The check could not run.');
+  return result;
+}
+
+// ---------- Land Portal skip-trace history next to our data (migration 075) ----------
+
+export interface SkipTraceJobTotals {
+  jobId: string;
+  owners: number;
+  ownersWithPhone: number;
+  phones: number;
+}
+
+// What we hold for each Land Portal job: owners, owners with a phone, and phones (skip_trace_job_summary).
+export async function getSkipTraceJobTotals(): Promise<Map<string, SkipTraceJobTotals>> {
+  const out = new Map<string, SkipTraceJobTotals>();
+  if (!supabase) return out;
+  const { data, error } = await supabase.rpc('skip_trace_job_summary');
+  if (error) throw new Error(`Could not load the skip-trace totals: ${error.message}`);
+  for (const r of (data ?? []) as Record<string, unknown>[]) {
+    out.set(text(r.job_id), { jobId: text(r.job_id), owners: Number(r.owners ?? 0), ownersWithPhone: Number(r.owners_with_phone ?? 0), phones: Number(r.phones ?? 0) });
+  }
+  return out;
+}
+
+// How the automatic sync handled each job (skip_trace_sync_log), by Land Portal job id.
+export async function getSkipTraceSyncByJob(): Promise<Map<string, 'loaded' | 'skipped' | 'failed'>> {
+  const out = new Map<string, 'loaded' | 'skipped' | 'failed'>();
+  if (!supabase) return out;
+  const { data, error } = await supabase.from('skip_trace_sync_log').select('job_id,status').limit(2000);
+  if (error) throw new Error(`Could not load the sync log: ${error.message}`);
+  for (const r of (data ?? []) as { job_id: string; status: 'loaded' | 'skipped' | 'failed' }[]) out.set(r.job_id, r.status);
+  return out;
 }

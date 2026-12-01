@@ -1,3 +1,4 @@
+import { AuditLogPanel } from '@/components/team/AuditLogPanel';
 import { RoleMatrix } from '@/components/team/RoleMatrix';
 import { TeamAccess } from '@/components/team/TeamAccess';
 import { PageHeader } from '@/components/ui/PageHeader';
@@ -25,6 +26,8 @@ export function Team() {
 
       <RoleMatrix />
 
+      <AuditLogPanel />
+
       <section className="card p-5" aria-labelledby="activity-heading">
         <h2 id="activity-heading" className="mb-4 text-base font-semibold">
           Recent team activity
@@ -49,9 +52,6 @@ export function Team() {
             ))}
           </ul>
         )}
-        <p className="mt-4 text-xs text-muted-foreground">
-          The full audit log is recorded once the database and sign-in are connected.
-        </p>
       </section>
     </div>
   );

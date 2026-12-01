@@ -176,3 +176,19 @@ export function valuesFor(raw: unknown, key: string): string[] {
   if (!Array.isArray(list)) return [];
   return [...new Set(list.filter((v): v is string => typeof v === 'string' && v.trim() !== '').map((v) => v.trim()))].sort();
 }
+
+// Most owned APNs sent to Land Portal in one search. A county with more owned parcels than this is searched without the
+// exclusion, and the owned check on our side removes them instead.
+export const MAX_EXCLUDED_APNS = 5000;
+
+// Adds Land Portal's own exclusion: the apn filter with comparison "is_not" and the list of parcels already owned in
+// that county. Use it on a single-county search, because the same APN can exist in another county. Returns the filters
+// and how many APNs were sent (0 when there was nothing to exclude, or too many to send).
+export function withOwnedExclusion(
+  filters: Record<string, unknown>,
+  ownedApns: string[],
+): { filters: Record<string, unknown>; excluded: number } {
+  const apns = [...new Set(ownedApns.map((a) => a.trim()).filter(Boolean))];
+  if (apns.length === 0 || apns.length > MAX_EXCLUDED_APNS) return { filters, excluded: 0 };
+  return { filters: { ...filters, apn: { operator: 'condition', comparison: 'is_not', value: apns } }, excluded: apns.length };
+}

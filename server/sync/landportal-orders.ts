@@ -8,10 +8,9 @@
 // responses are dropped before anything is saved.
 
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { get } from './landportal-client.ts';
 
-const API_BASE = 'https://api.landportal.com/v2';
 const PAGE_SIZE = 100;
-const PAUSE_MS = 500; // stays well under the 60 requests per minute baseline
 
 type OrderType = 'export' | 'skip_trace' | 'comp_report';
 
@@ -28,8 +27,6 @@ interface OrderRow {
   details: Record<string, unknown>;
 }
 
-const pause = (ms: number) => new Promise((resolve) => setTimeout(resolve, ms));
-
 // Keys that carry download links or secrets. They are never stored.
 function isSensitive(key: string): boolean {
   return /url|token|secret|key|email|phone|address|name/i.test(key) && !/^(address_count|num_)/.test(key);
@@ -45,30 +42,6 @@ function num(value: unknown): number | null {
 
 function str(value: unknown): string | null {
   return typeof value === 'string' && value !== '' ? value : null;
-}
-
-async function get<T>(apiKey: string, path: string, query: Record<string, string | number | undefined>): Promise<T> {
-  const params = new URLSearchParams(
-    Object.entries(query)
-      .filter((entry): entry is [string, string | number] => entry[1] !== undefined)
-      .map(([k, v]) => [k, String(v)]),
-  );
-  for (let attempt = 1; ; attempt++) {
-    const res = await fetch(`${API_BASE}${path}${params.size ? `?${params}` : ''}`, {
-      headers: { Authorization: `Bearer ${apiKey}`, Accept: 'application/json' },
-    });
-    if ((res.status === 429 || res.status === 503) && attempt < 5) {
-      const wait = Number(res.headers.get('retry-after') ?? 5) * 1000;
-      await pause(wait);
-      continue;
-    }
-    const body = (await res.json().catch(() => null)) as { data?: T; error?: { code?: string; message?: string } } | null;
-    if (!res.ok || !body?.data) {
-      throw new Error(`${path} failed: HTTP ${res.status} ${body?.error?.code ?? ''} ${body?.error?.message ?? ''}`.trim());
-    }
-    await pause(PAUSE_MS);
-    return body.data;
-  }
 }
 
 // Exports and comp reports use a cursor (next_page_token). Skip traces use page numbers.

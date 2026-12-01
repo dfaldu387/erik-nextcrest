@@ -57,7 +57,14 @@ export function toRawCsv(table: string[][]): string {
   return table.map((line) => line.map(quote).join(',')).join('\r\n');
 }
 
+// The app listens for this event to record every file download in the audit log (see Layout and activityLog.ts).
+export const DOWNLOAD_EVENT = 'nextcrest:download';
+
 export function downloadCsv(filename: string, content: string): void {
+  if (typeof window !== 'undefined') {
+    const rows = Math.max(0, content.split('\n').length - 1);
+    window.dispatchEvent(new CustomEvent(DOWNLOAD_EVENT, { detail: { filename, rows } }));
+  }
   const blob = new Blob([content], { type: 'text/csv;charset=utf-8' });
   const url = URL.createObjectURL(blob);
   const anchor = document.createElement('a');

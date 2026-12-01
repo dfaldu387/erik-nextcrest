@@ -1,7 +1,7 @@
 import { Save } from 'lucide-react';
 import { useState } from 'react';
 import { toRawCsv } from '@/lib/csv';
-import { buildCommitPhones, buildCommitRows, countsFrom } from '@/lib/importCommit';
+import { buildCommitPhones, buildCommitRows, countsFrom, parseTags } from '@/lib/importCommit';
 import { useImportJob } from '@/lib/importJobs';
 import { commitImport } from '@/services/nextcrestData';
 import { formatCount } from '@/lib/format';
@@ -25,9 +25,11 @@ interface CommitPanelProps {
 export function CommitPanel({ files, reviewed, summary, filename }: CommitPanelProps) {
   const { state, start } = useImportJob();
   const [purchaseDate, setPurchaseDate] = useState(todayIso);
+  const [tagsText, setTagsText] = useState('');
   const [started, setStarted] = useState(false);
   const counts = countsFrom(summary, reviewed);
   const dateValid = /^\d{4}-\d{2}-\d{2}$/.test(purchaseDate);
+  const tags = parseTags(tagsText);
 
   const anyRunning = state.status === 'running';
   const thisBatchRunning = anyRunning && state.label === filename;
@@ -41,6 +43,7 @@ export function CommitPanel({ files, reviewed, summary, filename }: CommitPanelP
         counts,
         buildRows: (batchId) => buildCommitRows(files, reviewed, purchaseDate, batchId),
         phones: buildCommitPhones(files, reviewed),
+        tags,
         sourceFiles: files.map((f) => ({ name: f.name, csv: toRawCsv(f.table) })),
         onProgress,
       }),
@@ -87,6 +90,16 @@ export function CommitPanel({ files, reviewed, summary, filename }: CommitPanelP
             onChange={(e) => setPurchaseDate(e.target.value)}
             className="field"
             required
+          />
+        </label>
+        <label className="flex flex-col gap-1.5 text-xs font-medium text-muted-foreground md:col-span-2">
+          Tags (optional, comma separated)
+          <input
+            type="text"
+            value={tagsText}
+            onChange={(e) => setTagsText(e.target.value)}
+            placeholder="Lafayette 2026, direct mail wave 3"
+            className="field"
           />
         </label>
         <div className="flex flex-wrap items-center gap-3">

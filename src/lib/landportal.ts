@@ -72,6 +72,34 @@ function parseEnvelope<T>(text: string): Envelope<T> | null {
 }
 
 // The V2 envelope is { data, message, meta }. Errors carry { error: { code, message } } and a top-level message.
+// The provider allows 60 requests a minute. Requests start at least this far apart.
+export const MIN_REQUEST_GAP_MS = 1000;
+const REQUEST_TIMEOUT_MS = 60_000;
+const MAX_ATTEMPTS = 4;
+let lastRequestAt = 0;
+let usageReportedAt = 0;
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
+
+// How long to wait before trying again: the provider's Retry-After (seconds), else 2, 4, 8 seconds.
+export function retryDelayMs(retryAfter: string | null, attempt: number): number {
+  const seconds = Number(retryAfter);
+  if (retryAfter !== null && Number.isFinite(seconds) && seconds >= 0) return Math.min(seconds, 60) * 1000;
+  return 2 ** attempt * 1000;
+}
+
+// Keeps a record of the remaining quota (at most one a minute) so use over time can be reviewed. Never blocks a request.
+function reportUsage(endpoint: string, meta: LandPortalMeta | undefined) {
+  if (!supabase || !meta || typeof meta.requests_left !== 'number') return;
+  if (Date.now() - usageReportedAt < 60_000) return;
+  usageReportedAt = Date.now();
+  void Promise.resolve(
+    supabase.rpc('record_api_usage', { p_endpoint: endpoint, p_requests_left: meta.requests_left, p_tokens_left: typeof meta.rows_left === 'number' ? meta.rows_left : null }),
+  ).catch(() => undefined);
+}
+
+// 429 means the provider did not process the request, so every call may be retried. 503 is retried for reads only.
+// A timeout is never retried for a POST: the first request may still have been processed.
 async function call<T>(
   endpoint: string,
   init: { method?: 'GET' | 'POST'; query?: Record<string, string | number | undefined>; body?: unknown } = {},
@@ -81,27 +109,55 @@ async function call<T>(
     if (value !== undefined && value !== '') params.set(key, String(value));
   }
   const query = params.size > 0 ? `?${params.toString()}` : '';
+  const method = init.method ?? 'GET';
 
-  let response: Response;
-  try {
-    const headers: Record<string, string> = await authHeaders();
-    if (init.body !== undefined) headers['Content-Type'] = 'application/json';
-    response = await fetch(`${proxyBase()}${endpoint}${query}`, {
-      method: init.method ?? 'GET',
-      headers,
-      body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
-      cache: 'no-store',
-    });
-  } catch {
-    throw new LandPortalError('Could not reach the Land Portal proxy', 0, null);
+  let response: Response | null = null;
+  for (let attempt = 1; attempt <= MAX_ATTEMPTS; attempt += 1) {
+    const wait = lastRequestAt + MIN_REQUEST_GAP_MS - Date.now();
+    lastRequestAt = Math.max(Date.now(), lastRequestAt + MIN_REQUEST_GAP_MS);
+    if (wait > 0) await sleep(wait);
+
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(), REQUEST_TIMEOUT_MS);
+    try {
+      const headers: Record<string, string> = await authHeaders();
+      if (init.body !== undefined) headers['Content-Type'] = 'application/json';
+      response = await fetch(`${proxyBase()}${endpoint}${query}`, {
+        method,
+        headers,
+        body: init.body !== undefined ? JSON.stringify(init.body) : undefined,
+        cache: 'no-store',
+        signal: controller.signal,
+      });
+    } catch (error) {
+      const timedOut = error instanceof DOMException && error.name === 'AbortError';
+      if (timedOut && method === 'POST') {
+        throw new LandPortalError('Land Portal did not answer in time. Check the exports list before trying again.', 0, null);
+      }
+      if (attempt < MAX_ATTEMPTS && method === 'GET') {
+        await sleep(retryDelayMs(null, attempt));
+        continue;
+      }
+      throw new LandPortalError(timedOut ? 'Land Portal did not answer in time' : 'Could not reach the Land Portal proxy', 0, null);
+    } finally {
+      clearTimeout(timer);
+    }
+    const retryable = response.status === 429 || (response.status === 503 && method === 'GET');
+    if (!retryable || attempt === MAX_ATTEMPTS) break;
+    await sleep(retryDelayMs(response.headers.get('retry-after'), attempt));
   }
+  if (!response) throw new LandPortalError('Could not reach the Land Portal proxy', 0, null);
 
   const json = parseEnvelope<T>(await response.text());
 
   if (!response.ok || !json || json.data === undefined) {
-    const message = json?.error?.message ?? json?.message ?? `Land Portal request failed (HTTP ${response.status})`;
+    const message =
+      response.status === 429
+        ? 'Land Portal is rate limiting requests (60 a minute). Wait a minute and try again.'
+        : (json?.error?.message ?? json?.message ?? `Land Portal request failed (HTTP ${response.status})`);
     throw new LandPortalError(message, response.status, json);
   }
+  reportUsage(endpoint, json.meta);
   return { data: json.data, meta: json.meta ?? {}, message: json.message };
 }
 
@@ -144,6 +200,8 @@ export interface LandPortalFilterRequest {
   filters: Record<string, unknown>;
   duplicates?: boolean;
   empty_mailing_addresses?: boolean;
+  // Read only the first page, to get the total count without listing every parcel.
+  countOnly?: boolean;
 }
 
 // The app's filters are keyed by field name, with the counties under "fips". V2 takes a list of filter objects,
@@ -184,7 +242,7 @@ export async function filterProperties(request: LandPortalFilterRequest) {
   do {
     const page = await call<{ count: number; properties: Array<Record<string, unknown>> | null; next_page_token?: string }>(
       '/filter-data',
-      { method: 'POST', body, query: { page_size: FILTER_PAGE_SIZE, page_token: pageToken } },
+      { method: 'POST', body, query: { page_size: request.countOnly ? 1 : FILTER_PAGE_SIZE, page_token: pageToken } },
     );
     if (pageToken === undefined) {
       count = page.data.count;
@@ -193,9 +251,82 @@ export async function filterProperties(request: LandPortalFilterRequest) {
     }
     rows.push(...(page.data.properties ?? []).map(toLegacyRow));
     pageToken = page.data.next_page_token || undefined;
-  } while (pageToken && rows.length < MAX_FILTER_ROWS);
+  } while (pageToken && !request.countOnly && rows.length < MAX_FILTER_ROWS);
 
   return { data: { count, properties: rows }, meta, message };
+}
+
+// ---------------------------------------------------------------------------
+// Skip traces. A bulk order charges one skip-trace token per submitted row when it is created; rows with no match are
+// refunded when it finishes. A test-mode order uses simulated data and no tokens.
+// ---------------------------------------------------------------------------
+
+export interface SkipTraceOrderRequest {
+  json_data: Array<Record<string, string>>;
+  // Maps each Land Portal field name to the name of the key in json_data that holds it.
+  fields: Record<string, string>;
+  emails_trace?: boolean;
+  test_mode?: boolean;
+}
+
+export interface SkipTraceCreated {
+  skip_trace_id: string;
+  status: string;
+  total_rows: number;
+  tokens_left: number;
+  test_mode: boolean;
+}
+
+export interface SkipTraceStatus {
+  skip_trace_id: string;
+  status: string;
+  test_mode: boolean;
+  total_rows?: number;
+  success_rows?: number;
+  no_match_rows?: number;
+  failed_rows?: number;
+}
+
+// One job in Land Portal's skip-trace list. The download links are temporary.
+export interface SkipTraceJob {
+  skip_trace_id: string;
+  status: string;
+  test_mode: boolean;
+  total_rows: number;
+  success_rows: number;
+  no_match_rows: number;
+  failed_rows?: number;
+  created_at: string;
+  updated_at: string;
+  download_url?: string;
+  xlsx_download_url?: string;
+}
+
+// GET /skip-traces, every page, newest first. The account's whole skip-trace history.
+export async function listSkipTraceJobs(): Promise<SkipTraceJob[]> {
+  const jobs: SkipTraceJob[] = [];
+  for (let page = 1; page <= 20; page += 1) {
+    const result = await call<{ skip_traces: SkipTraceJob[] | null; pages?: number }>('/skip-traces', { query: { page, page_size: 100 } });
+    jobs.push(...(result.data.skip_traces ?? []));
+    if (!result.data.skip_traces?.length || (result.data.pages !== undefined && page >= result.data.pages)) break;
+  }
+  return jobs;
+}
+
+// GET /skip-traces/{id}: a fresh temporary download link for the output file (CSV and Excel).
+export async function getSkipTraceLinks(id: string) {
+  const result = await call<{ download_url?: string; xlsx_download_url?: string }>(`/skip-traces/${encodeURIComponent(id)}`);
+  return { csv: result.data.download_url ?? null, xlsx: result.data.xlsx_download_url ?? null };
+}
+
+// POST /skip-traces. Spends skip-trace tokens (none in test mode).
+export async function createSkipTrace(request: SkipTraceOrderRequest) {
+  return call<SkipTraceCreated>('/skip-traces', { method: 'POST', body: request });
+}
+
+// GET /skip-traces/{id}.
+export async function getSkipTrace(id: string) {
+  return call<SkipTraceStatus>(`/skip-traces/${encodeURIComponent(id)}`);
 }
 
 // ---------------------------------------------------------------------------

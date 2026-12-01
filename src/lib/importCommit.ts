@@ -188,3 +188,13 @@ export function buildCommitPhones(files: BatchFile[], reviewed: ReviewRow[]): Ma
   }
   return out;
 }
+
+// Tags typed on the upload: trimmed, blanks and repeats dropped, at most 10.
+export function parseTags(text: string): string[] {
+  const seen = new Set<string>();
+  for (const part of text.split(',')) {
+    const tag = part.trim().replace(/\s+/g, ' ');
+    if (tag) seen.add(tag);
+  }
+  return [...seen].slice(0, 10);
+}

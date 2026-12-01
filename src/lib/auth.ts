@@ -10,6 +10,21 @@ export type AuthState =
   | { status: 'signed-out' }
   | { status: 'signed-in'; session: Session };
 
+// True only when a different person is now signed in (or the person signed out). The first auth event after the page opens
+// has no earlier user (previous is undefined) and the cache is empty then, so nothing is dropped. Token refreshes fire the
+// same event for the same user and must not blank the screens either.
+export function userChanged(previous: string | null | undefined, next: string | null): boolean {
+  return previous !== undefined && previous !== next;
+}
+
+// Drops the last user's data so a new user never sees it. The queries are reset, not removed: removing a query that a
+// screen is already watching leaves that screen waiting on it forever (it stays on its loading placeholder until
+// something else redraws it, such as collapsing the menu). A reset tells the watching screens and fetches fresh data.
+export function dropUserData(): void {
+  clearRecordsCache();
+  for (const key of USER_SCOPED_QUERY_KEYS) void queryClient.resetQueries({ queryKey: [key] });
+}
+
 // Re-reads the session whenever it changes, and drops cached data so a new user never sees the last user's rows.
 export function useAuth(): AuthState {
   const [state, setState] = useState<AuthState>(() => (supabase ? { status: 'loading' } : { status: 'unconfigured' }));
@@ -27,13 +42,9 @@ export function useAuth(): AuthState {
 
     client.auth.getSession().then(({ data }) => apply(data.session));
     const { data: listener } = client.auth.onAuthStateChange((_event, session) => {
-      clearRecordsCache();
-      // Only when the user changes. Token refreshes fire this too and must not blank the screens.
       const userId = session?.user.id ?? null;
-      if (userId !== lastUserId) {
-        lastUserId = userId;
-        for (const key of USER_SCOPED_QUERY_KEYS) queryClient.removeQueries({ queryKey: [key] });
-      }
+      if (userChanged(lastUserId, userId)) dropUserData();
+      lastUserId = userId;
       apply(session);
     });
 

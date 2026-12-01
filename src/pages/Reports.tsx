@@ -1,8 +1,10 @@
 import { Download } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
 import { useMemo } from 'react';
 import type { ReactElement, ReactNode } from 'react';
 import { Bar, BarChart, CartesianGrid, Cell, Legend, Pie, PieChart, ResponsiveContainer, Tooltip, XAxis, YAxis } from 'recharts';
 import { PageHeader } from '@/components/ui/PageHeader';
+import { PartialRecordsNotice } from '@/components/ui/PartialRecordsNotice';
 import { CardSkeleton, EmptyState, ErrorState } from '@/components/ui/States';
 import { useScopedRecords } from '@/hooks/useNextCrestData';
 import type { MarketingStatus } from '@/data/types';
@@ -10,6 +12,7 @@ import { downloadCsv, toCsv } from '@/lib/csv';
 import { formatCount } from '@/lib/format';
 import { summarize } from '@/lib/metrics';
 import { statusConfig } from '@/components/ui/StatusChip';
+import { getOwnerStacks } from '@/services/nextcrestData';
 
 const STATUS_COLORS: Record<MarketingStatus, string> = {
   never_marketed: '#94a3b8',
@@ -32,7 +35,7 @@ const ACRE_BUCKETS = [
 const tooltipStyle = { borderRadius: 8, fontSize: 12 };
 
 export function Reports() {
-  const { data, isPending, isError, refetch } = useScopedRecords();
+  const { data, isPending, isError, refetch, partial, loadedCount } = useScopedRecords({ allowPartial: true });
   const records = useMemo(() => data?.data ?? [], [data]);
 
   const byCounty = useMemo(() => {
@@ -77,7 +80,8 @@ export function Reports() {
         <button
           type="button"
           className="btn-secondary"
-          disabled={records.length === 0}
+          disabled={records.length === 0 || partial}
+          title={partial ? 'Available once every record has loaded' : undefined}
           onClick={() => {
             const s = summarize(records);
             const rows: (string | number)[][] = [
@@ -136,6 +140,7 @@ export function Reports() {
   return (
     <div className="space-y-6">
       {header}
+      {partial && <PartialRecordsNotice loaded={loadedCount} />}
 
       <div className="grid gap-6 lg:grid-cols-2">
         <Panel title="Properties by county" subtitle="Records per county">
@@ -193,10 +198,60 @@ export function Reports() {
         </Panel>
       </div>
 
+      <OwnerStacksPanel />
+
       <p className="text-xs text-muted-foreground">
         Date-range, state and campaign filters on reports will work once the database is connected. Figures above cover the records in the database.
       </p>
     </div>
+  );
+}
+
+// Owners with several properties, across counties and states. Skip trace and outreach can then be planned per owner,
+// not per parcel. The skip-traced flag is only visible to admins and data managers.
+function OwnerStacksPanel() {
+  const stacks = useQuery({ queryKey: ['owner-stacks'], queryFn: () => getOwnerStacks(2, 100) });
+  return (
+    <section className="card p-5">
+      <h2 className="text-base font-semibold">Owner stacking</h2>
+      <p className="mb-4 text-xs text-muted-foreground">
+        Owners (same name and mailing address) with more than one property, most properties first.
+      </p>
+      {stacks.isPending && <p className="text-sm text-muted-foreground">Loading…</p>}
+      {stacks.isError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">Owner stacking could not be loaded.</p>}
+      {stacks.data && stacks.data.length === 0 && <p className="text-sm text-muted-foreground">No owner has more than one property yet.</p>}
+      {stacks.data && stacks.data.length > 0 && (
+        <div className="overflow-x-auto">
+          <table className="w-full min-w-[560px] text-left text-sm">
+            <caption className="sr-only">Owners with multiple properties</caption>
+            <thead>
+              <tr className="border-b border-border text-xs uppercase tracking-wide text-muted-foreground">
+                <th scope="col" className="px-3 py-2 font-medium">Owner</th>
+                <th scope="col" className="px-3 py-2 font-medium">Mailing</th>
+                <th scope="col" className="px-3 py-2 text-right font-medium">Properties</th>
+                <th scope="col" className="px-3 py-2 text-right font-medium">Counties</th>
+                <th scope="col" className="px-3 py-2 text-right font-medium">States</th>
+                <th scope="col" className="px-3 py-2 text-right font-medium">Acres</th>
+                <th scope="col" className="px-3 py-2 font-medium">Skip traced</th>
+              </tr>
+            </thead>
+            <tbody>
+              {stacks.data.map((o) => (
+                <tr key={o.ownerKey} className="border-b border-border last:border-0">
+                  <td className="px-3 py-2">{o.ownerName || '—'}</td>
+                  <td className="px-3 py-2 text-muted-foreground">{[o.mailingCity, o.mailingState].filter(Boolean).join(', ') || '—'}</td>
+                  <td className="px-3 py-2 text-right tabular-nums">{formatCount(o.properties)}</td>
+                  <td className="px-3 py-2 text-right tabular-nums">{formatCount(o.counties)}</td>
+                  <td className="px-3 py-2 text-right tabular-nums">{formatCount(o.states)}</td>
+                  <td className="px-3 py-2 text-right tabular-nums">{o.acres.toLocaleString('en-US', { maximumFractionDigits: 1 })}</td>
+                  <td className="px-3 py-2">{o.skipTraced ? 'Yes' : 'No'}</td>
+                </tr>
+              ))}
+            </tbody>
+          </table>
+        </div>
+      )}
+    </section>
   );
 }
 

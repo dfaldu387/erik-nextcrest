@@ -6,12 +6,13 @@ import { EmptyState, ErrorState } from '@/components/ui/States';
 import { StatusChip } from '@/components/ui/StatusChip';
 import { useScopedRecords } from '@/hooks/useNextCrestData';
 import type { LandRecord } from '@/data/types';
+import { PartialRecordsNotice } from '@/components/ui/PartialRecordsNotice';
 import { daysSince, formatDate } from '@/lib/format';
 
 const NOT_RECORDED = 'Not recorded';
 
 export function Responders() {
-  const { data, isPending, isError, refetch } = useScopedRecords();
+  const { data, isPending, isError, refetch, partial, loadedCount } = useScopedRecords({ allowPartial: true });
   const [search, setSearch] = useState('');
 
   const rows = useMemo(() => {
@@ -41,6 +42,7 @@ export function Responders() {
   return (
     <div className="space-y-6">
       {header}
+      {partial && <PartialRecordsNotice loaded={loadedCount} />}
 
       <div className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
         <label className="w-full sm:max-w-sm">

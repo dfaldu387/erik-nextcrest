@@ -9,6 +9,7 @@ const AREA_BY_PATH: [string, string][] = [
   ['/purchases', 'Data Purchases and Import'],
   ['/check-before-buying', 'Data Purchases and Import'],
   ['/search-buy', 'Data Purchases and Import'],
+  ['/skip-trace', 'Data Purchases and Import'],
   ['/import-export', 'Data Purchases and Import'],
   ['/duplicates', 'Duplicate Checker'],
   ['/lists', 'Lists and exports'],
@@ -75,6 +76,8 @@ export function usePermissions() {
   return {
     loading: role.isPending || perms.isPending,
     error: role.isError || perms.isError,
+    // What went wrong, so the screen can say it instead of a generic message.
+    errorMessage: (role.error ?? perms.error)?.message ?? null,
     reload: () => {
       void role.refetch();
       void perms.refetch();

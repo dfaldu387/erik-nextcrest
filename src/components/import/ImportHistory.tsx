@@ -34,6 +34,13 @@ const COLUMNS: Column<ImportBatchRecord>[] = [
     searchValue: (b) => b.filename,
   },
   {
+    key: 'tags',
+    header: 'Tags',
+    cell: (b) => <span className="text-xs text-muted-foreground">{(b.tags ?? []).join(', ') || '—'}</span>,
+    searchValue: (b) => (b.tags ?? []).join(' '),
+    hideBelow: 'md',
+  },
+  {
     key: 'purchase',
     header: 'Purchase date',
     cell: (b) => formatDate(b.purchase_date),

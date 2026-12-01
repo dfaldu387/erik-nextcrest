@@ -1,6 +1,7 @@
 import { useMemo } from 'react';
 import { DataTable } from '@/components/ui/DataTable';
 import { PageHeader } from '@/components/ui/PageHeader';
+import { PartialRecordsNotice } from '@/components/ui/PartialRecordsNotice';
 import { CardSkeleton, EmptyState, ErrorState } from '@/components/ui/States';
 import { useScopedRecords } from '@/hooks/useNextCrestData';
 import type { Campaign } from '@/data/types';
@@ -8,7 +9,7 @@ import { formatCount, formatDate } from '@/lib/format';
 import { buildCampaigns } from '@/lib/metrics';
 
 export function Campaigns() {
-  const { data, isPending, isError, refetch } = useScopedRecords();
+  const { data, isPending, isError, refetch, partial, loadedCount } = useScopedRecords({ allowPartial: true });
   const campaigns = useMemo(() => buildCampaigns(data?.data ?? []), [data]);
 
   const totals = campaigns.reduce(
@@ -50,6 +51,7 @@ export function Campaigns() {
   return (
     <div className="space-y-6">
       {header}
+      {partial && <PartialRecordsNotice loaded={loadedCount} />}
 
       <section aria-label="Campaign totals" className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
         <Tile label="Texts sent" value={formatCount(totals.sent)} />

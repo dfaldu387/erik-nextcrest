@@ -11,7 +11,8 @@
     "preview": "vite preview",
     "webhook": "node server/webhook/server.ts",
     "sync:landportal-orders": "node --env-file=.env server/sync/landportal-orders.ts",
-    "test:db": "node tests/db/merge_check.mjs && node tests/db/sc_check.mjs && node tests/db/discard_check.mjs && node tests/db/zip_check.mjs && node tests/db/sync_check.mjs && node tests/db/followup_check.mjs"
+    "sync:landportal-skip-traces": "node --env-file=.env server/sync/landportal-skip-traces.ts",
+    "test:db": "node tests/db/merge_check.mjs && node tests/db/sc_check.mjs && node tests/db/discard_check.mjs && node tests/db/zip_check.mjs && node tests/db/sync_check.mjs && node tests/db/followup_check.mjs && node tests/db/history_check.mjs && node tests/db/platform_check.mjs && node tests/db/dashboard_check.mjs && node tests/db/audit_check.mjs && node tests/db/skiptrace_orders_check.mjs && node tests/db/skiptrace_import_check.mjs && node tests/db/lead_and_uploads_check.mjs && node tests/db/skiptrace_sync_check.mjs && node tests/db/hardening_check.mjs"
   },
   "dependencies": {
     "@hookform/resolvers": "^7.0.7",

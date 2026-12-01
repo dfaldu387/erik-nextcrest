@@ -13,10 +13,11 @@ import { formatCount } from '@/lib/format';
 import { autoMap } from '@/lib/autoMap';
 import { createExport, filterProperties, getFilterValues, getExportStatus, LandPortalError } from '@/lib/landportal';
 import type { LandPortalExportStatus } from '@/lib/landportal';
+import { exportRequestKey } from '@/lib/exportKey';
 import { isMappingComplete } from '@/lib/importMapping';
 import { reviewBatch, summarizeBatch } from '@/lib/importReview';
 import type { BatchFile, ReviewRow } from '@/lib/importReview';
-import { buildSearchFilters, countiesFromFips, landUseFromFlat, STATE_CODES, valuesFor, vacancySources } from '@/lib/landportalFilters';
+import { buildSearchFilters, countiesFromFips, landUseFromFlat, STATE_CODES, valuesFor, vacancySources, withOwnedExclusion } from '@/lib/landportalFilters';
 import {
   criteriaToForm,
   EMPTY_FORM,
@@ -33,7 +34,9 @@ import {
   type SearchResult,
 } from '@/lib/purchaseFlow';
 import {
+  claimExportSubmission,
   deleteSavedFilter,
+  finishExportSubmission,
   getOwnedParcels,
   listSavedFilters,
   saveFilter,
@@ -51,9 +54,17 @@ interface Place {
 
 interface SearchOutcome {
   fresh: SearchResult[];
+  // Results our own check found to be owned. Land Portal already leaves out the APNs we sent, so this is the double check.
   owned: SearchResult[];
   ownedKeys: Set<string>;
+  // All matches in Land Portal, counting the owned parcels it left out.
   total: number;
+  // Owned parcels Land Portal left out of the search because their APNs were sent with "is_not".
+  ownedExcluded: number;
+  // True when a county had more matches than can be listed here (see MAX_FILTER_ROWS).
+  truncated: boolean;
+  // Searches Land Portal says remain for today, from the last response.
+  requestsLeft: number | null;
   countyNames: Record<string, string>;
 }
 
@@ -158,20 +169,45 @@ export function SearchAndBuy() {
   const search = useMutation<SearchOutcome, Error, FilterForm>({
     mutationFn: async (input) => {
       const panel = formToPanel(input);
-      const result = await withRetry(() => filterProperties({ filters: buildSearchFilters(panel) }));
-      const results = toSearchResults(result.data.properties);
 
       const chosen = panel.fips.map((f) => placeByFips.get(f)).filter((p): p is Place => !!p);
       const unique = [...new Map(chosen.map((p) => [`${p.state}|${p.county}`, p])).values()];
       const parcelSets = await Promise.all(unique.map((p) => getOwnedParcels(p.state, p.county)));
       const ownedKeys = ownedKeysFrom(parcelSets.flat());
+      const ownedApnsByPlace = new Map(unique.map((p, i) => [`${p.state}|${p.county}`, parcelSets[i].map((x) => x.apn)]));
+
+      // One search per county, so the owned APNs sent with "is_not" only exclude that county's parcels. The same APN can
+      // exist in another county. Filtered searches do not use export tokens.
+      const rows: Array<Record<string, unknown>> = [];
+      let matches = 0;
+      let ownedExcluded = 0;
+      let truncated = false;
+      let requestsLeft: number | null = null;
+      for (const fips of panel.fips) {
+        const place = placeByFips.get(fips);
+        const base = buildSearchFilters({ ...panel, fips: [fips] });
+        const { filters, excluded } = withOwnedExclusion(base, place ? (ownedApnsByPlace.get(`${place.state}|${place.county}`) ?? []) : []);
+        const result = await withRetry(() => filterProperties({ filters }));
+        rows.push(...result.data.properties);
+        matches += result.data.count;
+        if (result.data.count > result.data.properties.length) truncated = true;
+        if (typeof result.meta.requests_left === 'number') requestsLeft = result.meta.requests_left;
+        if (excluded > 0) {
+          // The count without the exclusion, so the screen can say how many owned parcels were left out.
+          const all = await withRetry(() => filterProperties({ filters: base, countOnly: true }));
+          ownedExcluded += Math.max(0, all.data.count - result.data.count);
+          matches += Math.max(0, all.data.count - result.data.count);
+          if (typeof all.meta.requests_left === 'number') requestsLeft = all.meta.requests_left;
+        }
+      }
+      const results = toSearchResults(rows);
 
       const { fresh, owned } = splitByOwned(results, ownedKeys, (fips) => {
         const p = placeByFips.get(fips);
         return p ? { state: p.state, county: p.county } : null;
       });
       const countyNames = Object.fromEntries(results.map((r) => [r.fips, placeByFips.get(r.fips)?.county ?? r.fips]));
-      return { fresh, owned, ownedKeys, total: results.length, countyNames };
+      return { fresh, owned, ownedKeys, total: matches, ownedExcluded, truncated, requestsLeft, countyNames };
     },
     onSuccess: (outcome) => {
       setSelected(new Set(outcome.fresh.map((r) => r.propertyId)));
@@ -214,14 +250,30 @@ export function SearchAndBuy() {
   const startExport = useMutation({
     mutationFn: async () => {
       const req = exportRequest(chosen);
-      return createExport(req.fips, req.propertyid);
+      // Reserve the selection first: the same properties are never bought twice, even from two tabs or users.
+      const claim = await claimExportSubmission(await exportRequestKey(req.propertyid), req.propertyid.length);
+      if (!claim.claimed) {
+        if (claim.task_id) return { taskId: claim.task_id, tokensLeft: null as number | null, resumed: true };
+        throw new Error('This selection is already being submitted. Wait a minute, then check the exports list.');
+      }
+      try {
+        const res = await createExport(req.fips, req.propertyid);
+        await finishExportSubmission(claim.id, res.data.task_id);
+        return { taskId: res.data.task_id, tokensLeft: res.data.export_tokens_left as number | null, resumed: false };
+      } catch (error) {
+        // No answer at all (status 0): the purchase may have gone through, so the reservation stays until it times out.
+        if (!(error instanceof LandPortalError && error.status === 0)) {
+          await finishExportSubmission(claim.id, null, error instanceof Error ? error.message : 'failed').catch(() => undefined);
+        }
+        throw error;
+      }
     },
     onSuccess: (res) => {
-      setTaskId(res.data.task_id);
-      setTokensLeft(res.data.export_tokens_left);
-      setExportError(null);
+      setTaskId(res.taskId);
+      if (res.tokensLeft !== null) setTokensLeft(res.tokensLeft);
+      setExportError(res.resumed ? 'This selection was already submitted. Showing that export.' : null);
     },
-    onError: (error) => setExportError(error instanceof LandPortalError ? error.message : 'The export could not be started.'),
+    onError: (error) => setExportError(error instanceof Error ? error.message : 'The export could not be started.'),
   });
 
   const status = useQuery({
@@ -467,9 +519,19 @@ export function SearchAndBuy() {
           )}
           <section aria-label="Search summary" className="grid gap-4 sm:grid-cols-3">
             <Stat label="Matches in Land Portal" value={formatCount(outcome.total)} />
-            <Stat label="Already owned (not exported)" value={formatCount(outcome.owned.length)} />
+            <Stat label="Already owned (not exported)" value={formatCount(outcome.ownedExcluded + outcome.owned.length)} />
             <Stat label="New (can be exported)" value={formatCount(outcome.fresh.length)} />
           </section>
+          {outcome.truncated && (
+            <p role="alert" className="rounded-md border border-amber-300 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-700 dark:bg-amber-950 dark:text-amber-200">
+              Land Portal has more matches than can be listed here, so some new parcels are not shown. A single search returns at most 50,000 parcels. Narrow the search (more filters, a ZIP code or fewer counties) and search again.
+            </p>
+          )}
+          {outcome.requestsLeft !== null && (
+            <p className="text-xs text-muted-foreground">
+              Land Portal searches left today: {formatCount(outcome.requestsLeft)}. Searches do not use export tokens.
+            </p>
+          )}
 
           <div className="card overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
@@ -562,6 +624,7 @@ export function SearchAndBuy() {
 }
 
 // Land Portal occasionally fails a request without a reason. One retry clears most of these.
+// The Land Portal client already retries rate limits and timeouts with a delay, so a second blind attempt is only for other failures.
 async function withRetry<T>(fn: () => Promise<T>, attempts = 2): Promise<T> {
   let lastError: unknown;
   for (let i = 0; i < attempts; i += 1) {

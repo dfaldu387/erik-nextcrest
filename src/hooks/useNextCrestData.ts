@@ -1,5 +1,5 @@
 import { keepPreviousData, useQuery } from '@tanstack/react-query';
-import { useMemo } from 'react';
+import { useMemo, useSyncExternalStore } from 'react';
 import { useAccountScope } from '@/lib/accountScope';
 import { DASHBOARD_STALE_MS } from '@/lib/queryClient';
 import { getTouchSummaryMap } from '@/services/followUpEngine';
@@ -13,8 +13,10 @@ import {
   getPropertySummaries,
   getMarkets,
   getPropertyFilterOptions,
+  getRecordProgress,
   getRecords,
   listInbox,
+  subscribeRecordProgress,
   type InboxQuery,
   type PropertyQuery,
   searchProperties,
@@ -23,6 +25,11 @@ import {
 
 export function useRecordsQuery() {
   return useQuery({ queryKey: ['records'], queryFn: getRecords });
+}
+
+// The records loaded so far while the full list is still loading (see getRecordProgress).
+export function useRecordProgress() {
+  return useSyncExternalStore(subscribeRecordProgress, getRecordProgress);
 }
 
 // SmarterContact labels of the given properties (their linked conversations). Used by the Properties table.
@@ -47,20 +54,35 @@ export function useAccountPropertyIds(accountId: string | null) {
 }
 
 // The records of the account chosen in the top bar. With no account chosen, every record. Same shape as useRecordsQuery.
-export function useScopedRecords() {
+// By default the data appears only when the whole list has loaded. A page that only displays data can pass
+// { allowPartial: true } to show the first records right away; partial is then true until the rest has arrived.
+export function useScopedRecords(options: { allowPartial?: boolean } = {}) {
   const { accountId } = useAccountScope();
   const records = useRecordsQuery();
   const ids = useAccountPropertyIds(accountId);
+  const progress = useRecordProgress();
+  const complete = records.data;
+  const partialData = useMemo(
+    () =>
+      options.allowPartial && !complete && progress.records.length > 0
+        ? { data: progress.records, source: 'supabase' as const, fetchedAt: progress.fetchedAt }
+        : undefined,
+    [options.allowPartial, complete, progress],
+  );
+  const base = complete ?? partialData;
   const scoped = useMemo(() => {
-    if (!records.data || !accountId) return records.data;
+    if (!base || !accountId) return base;
     if (!ids.data) return undefined;
     const allowed = ids.data;
-    return { ...records.data, data: records.data.data.filter((r) => allowed.has(r.id)) };
-  }, [records.data, ids.data, accountId]);
+    return { ...base, data: base.data.filter((r) => allowed.has(r.id)) };
+  }, [base, ids.data, accountId]);
   return {
     data: scoped,
-    isPending: records.isPending || (accountId !== null && ids.isPending),
+    isPending: (partialData ? false : records.isPending) || (accountId !== null && ids.isPending),
     isError: records.isError || ids.isError,
+    // True while only some of the records have loaded.
+    partial: !complete && Boolean(partialData),
+    loadedCount: progress.records.length,
     refetch: () => {
       void records.refetch();
       if (accountId) void ids.refetch();

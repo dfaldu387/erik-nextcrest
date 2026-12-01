@@ -3,6 +3,8 @@ import { useMemo, useState } from 'react';
 import { CitySearch } from '@/components/import/CitySearch';
 import { ImportHistory } from '@/components/import/ImportHistory';
 import { ImportWizard } from '@/components/import/ImportWizard';
+import { MarketingPlatformHistory } from '@/components/import/MarketingPlatformHistory';
+import { UploadLog } from '@/components/import/UploadLog';
 import { SmarterContactHistory } from '@/components/import/SmarterContactHistory';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
@@ -31,7 +33,7 @@ export function ImportExport() {
           [
             ['import', 'Import a file'],
             ['city', 'Search a city (Land Portal)'],
-            ['history', 'SmarterContact history'],
+            ['history', 'Marketing history'],
             ['export', 'Export for SmarterContact'],
           ] as const
         ).map(([key, label]) => (
@@ -54,10 +56,16 @@ export function ImportExport() {
         <div className="space-y-6">
           <ImportWizard />
           <ImportHistory />
+          <UploadLog />
         </div>
       )}
       {tab === 'city' && <CitySearch />}
-      {tab === 'history' && <SmarterContactHistory />}
+      {tab === 'history' && (
+        <div className="space-y-6">
+          <SmarterContactHistory />
+          <MarketingPlatformHistory />
+        </div>
+      )}
       {tab === 'export' && <ExportBuilder />}
     </div>
   );

@@ -6,7 +6,7 @@ import { PageHeader } from '@/components/ui/PageHeader';
 import { CardSkeleton, EmptyState, ErrorState } from '@/components/ui/States';
 import { StatusChip } from '@/components/ui/StatusChip';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { getCountyMarket, getOwnerProperties, getPropertyRecord } from '@/services/nextcrestData';
+import { getCountyMarket, getLeadHistory, getMarketingTimeline, getOwnerProperties, getOwnerSkipTrace, getPropertyChanges, getPropertyRecord, type MarketingTimelineRow } from '@/services/nextcrestData';
 import { clearPropertyFollowUp, getChatDateSuggestion, getPropertyFollowUp, setPropertyFollowUp } from '@/services/followUpEngine';
 import { formatScheduleDate } from '@/lib/followUpSchedule';
 import type { LandRecord, MarketingStatus } from '@/data/types';
@@ -235,7 +235,7 @@ function OwnerPropertiesPanel({ propertyId }: { propertyId: string }) {
     <Panel title="Other properties of this owner">
       {owned.isPending && <p className="text-sm text-muted-foreground">Loading…</p>}
       {owned.isError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">The owner's properties could not be loaded.</p>}
-      {owned.data && owned.data.length === 0 && <p className="text-sm text-muted-foreground">No other property has this owner name.</p>}
+      {owned.data && owned.data.length === 0 && <p className="text-sm text-muted-foreground">No other property has this owner's name and mailing address.</p>}
       {owned.data && owned.data.length > 0 && (
         <ul className="divide-y divide-border text-sm">
           {owned.data.map((property) => (
@@ -279,7 +279,56 @@ function OwnershipTab({ record }: { record: LandRecord }) {
       <p className="text-sm text-muted-foreground lg:col-span-2">
         Entities such as LLCs, trusts and corporations keep their full name in First Name. They are never split into a first and last name.
       </p>
+      <SkipTracePanel propertyId={record.id} />
     </div>
+  );
+}
+
+const CHANGE_LABELS: Record<string, string> = {
+  marketing_status: 'Marketing status',
+  owner_name: 'Owner name',
+  owner_key: 'Owner match key',
+  mailing_address: 'Mailing address',
+  mailing_city: 'Mailing city',
+  mailing_state: 'Mailing state',
+  mailing_zip: 'Mailing ZIP',
+};
+
+// The owner's latest skip trace (owner_key). Only admins and data managers can read skip-trace data.
+function SkipTracePanel({ propertyId }: { propertyId: string }) {
+  const trace = useQuery({ queryKey: ['owner-skip-trace', propertyId], queryFn: () => getOwnerSkipTrace(propertyId) });
+  return (
+    <Panel title="Skip trace (this owner)">
+      {trace.isPending && <p className="text-sm text-muted-foreground">Loading…</p>}
+      {trace.isError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">The skip trace could not be loaded.</p>}
+      {trace.data && !trace.data.traced && (
+        <p className="text-sm text-muted-foreground">No skip trace on record for this owner.</p>
+      )}
+      {trace.data?.traced && (
+        <div className="space-y-2 text-sm">
+          <p>
+            {trace.data.outcome === 'matched'
+              ? `${trace.data.phones.length} phone${trace.data.phones.length === 1 ? '' : 's'} found`
+              : 'Traced, no phone found'}
+            <span className="text-muted-foreground"> · {formatDate(trace.data.tracedAt)}</span>
+          </p>
+          {trace.data.phones.length > 0 && (
+            <ul className="divide-y divide-border">
+              {trace.data.phones.map((p) => (
+                <li key={p.phone} className="flex flex-wrap justify-between gap-2 py-1.5">
+                  <span className="font-mono text-xs">{p.phone}</span>
+                  <span className="text-muted-foreground">
+                    {p.rank === 1 ? 'Primary' : `Alt ${p.rank - 1}`}
+                    {p.lineType ? ` · ${p.lineType}` : ''}
+                    {p.dncFlags.length > 0 ? ` · ${p.dncFlags.join(', ')}` : ''}
+                  </span>
+                </li>
+              ))}
+            </ul>
+          )}
+        </div>
+      )}
+    </Panel>
   );
 }
 
@@ -365,15 +414,131 @@ function AcquisitionTab({
 
 function MarketingTab({ record }: { record: LandRecord }) {
   return (
-    <Panel title="Marketing history">
-      <Facts
-        rows={[
-          ['Times texted', String(record.timesContacted)],
-          ['Last texted', formatDate(record.lastContactedAt)],
-          ['Campaigns', record.timesContacted > 0 ? 'Recorded in contact history' : 'None'],
-          ['Message-by-message timeline', 'Available once SmarterContact history is connected'],
-        ]}
-      />
+    <div className="grid gap-6 lg:grid-cols-2">
+      <Panel title="Marketing history">
+        <Facts
+          rows={[
+            ['Times texted', String(record.timesContacted)],
+            ['Last texted', formatDate(record.lastContactedAt)],
+            ['Campaigns', record.timesContacted > 0 ? 'Recorded in contact history' : 'None'],
+          ]}
+        />
+      </Panel>
+      <ChangeHistoryPanel propertyId={record.id} />
+      <MarketingTimelinePanel propertyId={record.id} />
+      <LeadHistoryPanel propertyId={record.id} />
+    </div>
+  );
+}
+
+// How the lead's status (SmarterContact labels) changed over time. Every change is kept; nothing is overwritten.
+function LeadHistoryPanel({ propertyId }: { propertyId: string }) {
+  const history = useQuery({ queryKey: ['lead-history', propertyId], queryFn: () => getLeadHistory(propertyId, true) });
+  const rows = history.data ?? [];
+  return (
+    <div className="lg:col-span-2">
+      <Panel title="Lead status history (SmarterContact labels)">
+        {history.isPending && <p className="text-sm text-muted-foreground">Loading…</p>}
+        {history.isError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">The lead status history could not be loaded.</p>}
+        {history.data && rows.length === 0 && <p className="text-sm text-muted-foreground">No label changes recorded yet. Changes are recorded from the moment they happen.</p>}
+        {rows.length > 0 && (
+          <ul className="max-h-80 divide-y divide-border overflow-auto text-sm">
+            {rows.map((r, i) => (
+              <li key={`${r.changedAt}-${r.contactId}-${i}`} className="flex flex-wrap items-start justify-between gap-2 py-2">
+                <div className="min-w-0">
+                  <p>
+                    <span className="font-medium">{r.contactName || 'Conversation'}</span>
+                    {r.propertyId !== propertyId ? <span className="text-muted-foreground"> · parcel {r.apn}</span> : null}
+                  </p>
+                  <p className="text-xs text-muted-foreground">
+                    {r.added.length > 0 && <span className="text-green-700 dark:text-green-300">+ {r.added.join(', ')}</span>}
+                    {r.added.length > 0 && r.removed.length > 0 ? ' · ' : ''}
+                    {r.removed.length > 0 && <span className="text-red-700 dark:text-red-300">− {r.removed.join(', ')}</span>}
+                    {' · now: '}
+                    {r.labelsAfter.join(', ') || 'no labels'} · {r.source === 'app' ? 'changed in NextCrest' : 'from SmarterContact'}
+                  </p>
+                </div>
+                <time className="shrink-0 text-xs text-muted-foreground">{formatDate(r.changedAt)}</time>
+              </li>
+            ))}
+          </ul>
+        )}
+      </Panel>
+    </div>
+  );
+}
+
+const CHANNEL_LABEL: Record<string, string> = { sms: 'Text', direct_mail: 'Direct mail', cold_call: 'Cold call', email: 'Email', other: 'Other' };
+
+// Every outreach across platforms, newest first, so nobody is contacted twice through different tools or parcels.
+function MarketingTimelinePanel({ propertyId }: { propertyId: string }) {
+  const [includeOwner, setIncludeOwner] = useState(true);
+  const timeline = useQuery({ queryKey: ['marketing-timeline', propertyId, includeOwner], queryFn: () => getMarketingTimeline(propertyId, includeOwner) });
+  const rows: MarketingTimelineRow[] = timeline.data ?? [];
+  const platforms = [...new Set(rows.map((r) => r.platform))];
+  return (
+    <div className="lg:col-span-2">
+      <Panel title="Outreach timeline (all platforms)">
+        <label className="mb-3 flex items-center gap-2 text-xs text-muted-foreground">
+          <input type="checkbox" checked={includeOwner} onChange={(e) => setIncludeOwner(e.target.checked)} />
+          Include this owner&apos;s other properties
+        </label>
+        {timeline.isPending && <p className="text-sm text-muted-foreground">Loading…</p>}
+        {timeline.isError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">The marketing history could not be loaded.</p>}
+        {timeline.data && rows.length === 0 && <p className="text-sm text-muted-foreground">No outreach recorded for this property yet.</p>}
+        {rows.length > 0 && (
+          <>
+            <p className="mb-2 text-xs text-muted-foreground">
+              {rows.length} {rows.length === 1 ? 'entry' : 'entries'} · platforms: {platforms.join(', ')}
+            </p>
+            <ul className="max-h-96 divide-y divide-border overflow-auto text-sm">
+              {rows.map((r, i) => (
+                <li key={`${r.occurredAt}-${r.platform}-${i}`} className="flex flex-wrap items-start justify-between gap-2 py-2">
+                  <div className="min-w-0">
+                    <p>
+                      <span className="font-medium">{r.platform}</span>{' '}
+                      <span className="text-muted-foreground">
+                        · {CHANNEL_LABEL[r.channel] ?? r.channel} · {r.direction === 'inbound' ? 'reply' : 'sent'}
+                        {r.campaign ? ` · ${r.campaign}` : ''}
+                        {r.propertyId !== propertyId ? ` · parcel ${r.apn}` : ''}
+                      </span>
+                    </p>
+                    {r.detail && <p className="truncate text-xs text-muted-foreground">{r.detail}</p>}
+                  </div>
+                  <time className="shrink-0 text-xs text-muted-foreground">{formatDate(r.occurredAt)}</time>
+                </li>
+              ))}
+            </ul>
+          </>
+        )}
+      </Panel>
+    </div>
+  );
+}
+
+// Status and owner changes, newest first. Nothing is overwritten, so every earlier value stays visible (migration 066).
+function ChangeHistoryPanel({ propertyId }: { propertyId: string }) {
+  const changes = useQuery({ queryKey: ['property-changes', propertyId], queryFn: () => getPropertyChanges(propertyId) });
+  return (
+    <Panel title="Change history">
+      {changes.isPending && <p className="text-sm text-muted-foreground">Loading…</p>}
+      {changes.isError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">The change history could not be loaded.</p>}
+      {changes.data && changes.data.length === 0 && <p className="text-sm text-muted-foreground">No changes recorded yet.</p>}
+      {changes.data && changes.data.length > 0 && (
+        <ul className="divide-y divide-border text-sm">
+          {changes.data.map((c, i) => (
+            <li key={`${c.changedAt}-${c.field}-${i}`} className="py-2">
+              <div className="flex flex-wrap justify-between gap-2">
+                <span className="font-medium">{CHANGE_LABELS[c.field] ?? c.field}</span>
+                <span className="text-muted-foreground">{formatDate(c.changedAt)}</span>
+              </div>
+              <p className="text-muted-foreground">
+                {c.oldValue ?? 'none'} → {c.newValue ?? 'none'}
+              </p>
+            </li>
+          ))}
+        </ul>
+      )}
     </Panel>
   );
 }

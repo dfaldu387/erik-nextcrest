@@ -1,7 +1,7 @@
 // Land Portal V2 proxy for the hosted app (Supabase Edge Function). The same endpoints as the development proxy in
 // vite.config.ts. The API key is a function secret (LANDPORT_V2_API_KEY) and is attached here, so the browser never sees it.
 //
-// Only a signed-in admin or data manager may use it, the same roles the permission matrix gives Data Purchases and Import.
+// Only a signed-in admin, owner or data manager may use it, the same roles the permission matrix gives Data Purchases and Import.
 //
 // Deploy:  npx supabase functions deploy landportal --no-verify-jwt --project-ref <ref>
 // Secret:  npx supabase secrets set LANDPORT_V2_API_KEY=<key> --project-ref <ref>
@@ -16,9 +16,11 @@ const ROUTES: { pattern: RegExp; methods: string[] }[] = [
   { pattern: /^\/filter-data\/filters\/[A-Za-z0-9_]+\/values$/, methods: ['GET'] },
   { pattern: /^\/exports$/, methods: ['GET', 'POST'] },
   { pattern: /^\/exports\/[A-Za-z0-9_-]+$/, methods: ['GET'] },
+  { pattern: /^\/skip-traces$/, methods: ['GET', 'POST'] },
+  { pattern: /^\/skip-traces\/[A-Za-z0-9_-]+$/, methods: ['GET'] },
 ];
-const ALLOWED_ROLES = ['admin', 'data_manager'];
-const MAX_BODY_BYTES = 1024 * 1024;
+const ALLOWED_ROLES = ['admin', 'owner', 'data_manager'];
+const MAX_BODY_BYTES = 3 * 1024 * 1024; // a skip-trace order of 5,000 owners is about 2 MB
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
