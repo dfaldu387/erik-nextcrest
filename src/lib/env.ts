@@ -7,3 +7,8 @@ export const supabaseUrl: string | undefined = env.SUPABASE_URL || env.VITE_SUPA
 export const supabasePublishableKey: string | undefined = env.SUPABASE_PUBLISHABLE_KEY || env.VITE_SUPABASE_PUBLISHABLE_KEY;
 export const supabaseJwksUrl: string | undefined =
   env.SUPABASE_JWKS_URL || (supabaseUrl ? `${supabaseUrl}/auth/v1/.well-known/jwks.json` : undefined);
+
+// Read at call time, for code that must see settings changed after this module loaded (and for tests).
+export const getSupabaseUrl = (): string | undefined => (import.meta.env as Record<string, string | undefined>).SUPABASE_URL || (import.meta.env as Record<string, string | undefined>).VITE_SUPABASE_URL;
+export const getSupabasePublishableKey = (): string | undefined =>
+  (import.meta.env as Record<string, string | undefined>).SUPABASE_PUBLISHABLE_KEY || (import.meta.env as Record<string, string | undefined>).VITE_SUPABASE_PUBLISHABLE_KEY;
