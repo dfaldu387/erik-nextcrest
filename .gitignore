@@ -30,3 +30,6 @@ dist-ssr
 
 # Markdown documentation is kept out of the repository
 *.md
+
+# Local documentation pages are not pushed
+docs/**/*.html
