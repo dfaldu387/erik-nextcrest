@@ -10,57 +10,85 @@ import {
 import { buildMarkets, marketLabel } from '@/lib/metrics';
 import { normalizePhone } from '@/lib/campaignExport';
 import { DEFAULT_FOLLOW_UP_RULES, getFollowUpRules, setFollowUpRules, type FollowUpRules } from '@/lib/followUp';
-import { chunk, type PropertyInsert } from '@/lib/importCommit';
+import { buildResumePhones, chunk, type PropertyInsert } from '@/lib/importCommit';
+import { parseCsv } from '@/lib/csv';
+import { autoMap } from '@/lib/autoMap';
+import type { Mapping } from '@/lib/importMapping';
+import type { BatchFile } from '@/lib/importReview';
+import { readImportFile, readImportManifest, saveImportFiles } from '@/lib/importFiles';
+import { finishedStatus } from '@/lib/importResume';
 import type { PhoneLink } from '@/lib/phones';
 import type { MarketingRow } from '@/lib/marketingHistory';
 import type { SupabaseClient } from '@supabase/supabase-js';
 import type { InboxFilters } from '@/lib/inboxFilters';
-import { runQueue, withRetry } from '@/lib/insertQueue';
+import { isTransientError, runQueue, withRetry } from '@/lib/insertQueue';
+import { ratePerSecond } from '@/lib/importTiming';
+import { IMPORT_STAGES } from '@/lib/importStages';
 
 // Single data boundary for the UI. Screens call these functions and never query the database directly.
 // Reads go through the browser client, so row-level security applies: a visitor who is not signed in
 // sees no rows.
 
 const PAGE_SIZE = 1000;
+const PROPERTY_PAGE_SIZE = 100; // properties per request; small pages keep each query under the database timeout
 
 function wrap<T>(data: T, source: DataResult<T>['source']): Promise<DataResult<T>> {
   return Promise.resolve({ data, source, fetchedAt: new Date().toISOString() });
 }
 
-// PostgREST returns at most 1000 rows per request, so read the table page by page. Each page takes a couple of seconds
-// with row-level security on, so pages are requested a few at a time (not many, so the small startup requests are never queued behind them) instead of one after another. The rows stay in id order.
-const PROPERTY_PAGES_AT_ONCE = 3;
+// PostgREST returns at most 1000 rows per request, and offset paging gets slower with every page: past about 8,800 rows
+// the deep pages timed out (HTTP 500). So the table is read by primary key instead. The id space is split into 16 parts
+// by the first hex digit of the id, and each part is read page by page with "id greater than the last id seen", which
+// uses the primary key index whatever the depth. Parts are read a few at a time so the small startup requests are not
+// queued behind them.
+const PROPERTY_PARTS_AT_ONCE = 3;
+const PROPERTY_SELECT =
+  'id,internal_id,apn_raw,state,county,zip_code,acreage,owner_name,owner_type,marketing_status,total_contacts,last_contacted_at,first_acquired_at,created_at,property_owners(phone_numbers),property_phones(phone_numbers(phone_number))';
 
-async function fetchPropertyPage(from: number): Promise<PropertyRow[]> {
-  if (!supabase) return [];
-  const { data, error } = await supabase
-    .from('properties')
-    .select(
-      'id,internal_id,apn_raw,state,county,zip_code,acreage,owner_name,owner_type,marketing_status,total_contacts,last_contacted_at,first_acquired_at,created_at,property_owners(phone_numbers),property_phones(phone_numbers(phone_number))',
-    )
-    .order('id')
-    .range(from, from + PAGE_SIZE - 1);
-  if (error) throw new Error(`Could not load properties: ${error.message}`);
-  return (data ?? []) as unknown as PropertyRow[];
+// Lowest id and highest id (exclusive) of one part, for hex digit d (0-15). The last part has no upper bound.
+function propertyPartBounds(d: number): { lower: string; upper: string | null } {
+  const at = (digit: number) => `${digit.toString(16)}0000000-0000-0000-0000-000000000000`;
+  return { lower: at(d), upper: d < 15 ? at(d + 1) : null };
 }
 
-// Reads every property. The first page is requested alone, so the first rows arrive as fast as one request allows, then
-// the rest follow a few pages at a time. onChunk is called with each batch of rows as it arrives, in id order.
+// Reads one part from start to end in id order. onRows is called with each page as it arrives.
+async function fetchPropertyPart(d: number, onRows?: (rows: PropertyRow[]) => void): Promise<PropertyRow[]> {
+  if (!supabase) return [];
+  const client = supabase;
+  const { lower, upper } = propertyPartBounds(d);
+  const out: PropertyRow[] = [];
+  let last: string | null = null;
+  for (;;) {
+    // A page that times out on a busy database is tried again after a wait, so one slow page does not fail the whole list.
+    const { data, error } = await withRetry(
+      () => {
+        let query = client.from('properties').select(PROPERTY_SELECT).order('id').limit(PROPERTY_PAGE_SIZE);
+        query = last === null ? query.gte('id', lower) : query.gt('id', last);
+        if (upper !== null) query = query.lt('id', upper);
+        return query;
+      },
+      3,
+      1000,
+    );
+    if (error) throw new Error(`Could not load properties: ${error.message}`);
+    const page = (data ?? []) as unknown as PropertyRow[];
+    out.push(...page);
+    onRows?.(page);
+    if (page.length < PROPERTY_PAGE_SIZE) return out;
+    last = page[page.length - 1].id;
+  }
+}
+
+// Reads every property. Parts are read PROPERTY_PARTS_AT_ONCE at a time; onChunk is called with each page as it arrives.
+// The result is sorted by id, as before.
 async function fetchAllProperties(onChunk?: (rows: PropertyRow[]) => void): Promise<PropertyRow[]> {
   if (!supabase) return [];
-  const first = await fetchPropertyPage(0);
-  const rows: PropertyRow[] = [...first];
-  onChunk?.(first);
-  if (first.length < PAGE_SIZE) return rows;
-  for (let wave = PAGE_SIZE; ; wave += PROPERTY_PAGES_AT_ONCE * PAGE_SIZE) {
-    const starts = Array.from({ length: PROPERTY_PAGES_AT_ONCE }, (_, i) => wave + i * PAGE_SIZE);
-    const pages = await Promise.all(starts.map(fetchPropertyPage));
-    const got = pages.flat();
-    rows.push(...got);
-    onChunk?.(got);
-    // A short page is the last one. Pages after it come back empty.
-    if (pages.some((page) => page.length < PAGE_SIZE)) break;
-  }
+  const parts = Array.from({ length: 16 }, (_, d) => d);
+  const rows: PropertyRow[] = [];
+  await runQueue(parts, PROPERTY_PARTS_AT_ONCE, async (d) => {
+    rows.push(...(await fetchPropertyPart(d, onChunk)));
+  });
+  rows.sort((a, b) => (a.id < b.id ? -1 : a.id > b.id ? 1 : 0));
   return rows;
 }
 
@@ -729,12 +757,49 @@ export interface CommitResult {
   phonesLinked: number;
   dncNumbers: number;
   phoneError: string | null;
+  /** True when the original files were also saved to the project folder "land portal data" (development server only). */
+  filesInFolder?: boolean;
 }
 
 const COMMIT_CHUNK_SIZE = 500;
+const PROGRESS_SAVE_MS = 3000; // how often the saved-row count is written to the batch while rows are inserted
+const PROPERTY_INSERT_SIZE = 100; // properties written per insert call in the import queue; a failed call is split in halves
 const SOURCE_FILES_MAX_CHARS = 4_000_000; // raw CSV text kept with a batch, above this it is not stored
 const COMMIT_CONCURRENCY = 2; // 500-row inserts in flight at once; 4 at once timed out on large imports
-const COMMIT_RETRIES = 4; // retries of a batch that hits a timeout or a dropped connection, with a longer wait each time
+const COMMIT_RETRIES = 5; // retries of a batch that hits a timeout or a dropped connection, with a longer wait each time
+const COMMIT_RETRY_DELAY_MS = 1500; // first wait; doubles each retry (1.5 s, 3 s, 6 s, 12 s, 24 s) so a slow database can recover
+const DISCARD_PART_SIZE = 100; // properties removed per call when an import is discarded
+const MATCH_PART_SIZE = 1000; // conversations matched per call, so no single call runs past the statement timeout
+
+const retry = <T extends { error: { code?: string; message?: string } | null }>(attempt: () => PromiseLike<T>): Promise<T> =>
+  withRetry(attempt, COMMIT_RETRIES, COMMIT_RETRY_DELAY_MS);
+
+// Matches the conversations to the properties a part at a time (migration 082), each part retried on a timeout.
+// One statement over every conversation ran past the API's statement timeout on a large database.
+async function matchConversationsInParts(client: SupabaseClient): Promise<string | null> {
+  let after: string | null = null;
+  for (;;) {
+    const { data, error } = await retry(() => client.rpc('sc_match_conversations_part', { p_after: after, p_limit: MATCH_PART_SIZE }));
+    if (error) return error.message;
+    if (!data) return null;
+    after = data as string;
+  }
+}
+
+// Inserts one piece of properties. A piece that still fails after its retries is split in half and each half is tried
+// again, so one slow stretch does not fail 500 rows; only the rows that keep failing are counted as failed.
+async function insertPiece(
+  client: SupabaseClient,
+  piece: PropertyInsert[],
+): Promise<{ saved: { id: string; internal_id: string }[]; failed: number; error: string | null }> {
+  const { data, error } = await retry(() => client.from('properties').insert(piece).select('id,internal_id'));
+  if (!error) return { saved: (data ?? []) as { id: string; internal_id: string }[], failed: 0, error: null };
+  if (piece.length <= 50 || !isTransientError(error)) return { saved: [], failed: piece.length, error: error.message };
+  const half = Math.ceil(piece.length / 2);
+  const a = await insertPiece(client, piece.slice(0, half));
+  const b = await insertPiece(client, piece.slice(half));
+  return { saved: [...a.saved, ...b.saved], failed: a.failed + b.failed, error: a.error ?? b.error };
+}
 
 // Links each property to its phone numbers. A number is stored once. A DNC flag turns on, and never off.
 // DNC numbers get a 'dnc' suppression, so exports can leave them out.
@@ -757,29 +822,31 @@ async function savePhones(
   const phoneList = [...numbers.keys()];
 
   for (const part of chunk(phoneList, COMMIT_CHUNK_SIZE)) {
-    const { error } = await client
-      .from('phone_numbers')
-      .upsert(part.map((ph) => ({ phone_number: ph, line_type: numbers.get(ph)?.lineType ?? null })), {
-        onConflict: 'phone_number',
-        ignoreDuplicates: true,
-      });
+    const { error } = await retry(() =>
+      client
+        .from('phone_numbers')
+        .upsert(part.map((ph) => ({ phone_number: ph, line_type: numbers.get(ph)?.lineType ?? null })), {
+          onConflict: 'phone_number',
+          ignoreDuplicates: true,
+        }),
+    );
     if (error) throw new Error(`Phone numbers could not be saved: ${error.message}`);
   }
 
   const dncNow = phoneList.filter((ph) => numbers.get(ph)?.dnc);
   for (const part of chunk(dncNow, COMMIT_CHUNK_SIZE)) {
-    const { error } = await client.from('phone_numbers').update({ dnc: true }).in('phone_number', part);
+    const { error } = await retry(() => client.from('phone_numbers').update({ dnc: true }).in('phone_number', part));
     if (error) throw new Error(`Do Not Call flags could not be saved: ${error.message}`);
   }
   const federal = phoneList.filter((ph) => numbers.get(ph)?.dncFederal);
   for (const part of chunk(federal, COMMIT_CHUNK_SIZE)) {
-    const { error } = await client.from('phone_numbers').update({ dnc_federal: true }).in('phone_number', part);
+    const { error } = await retry(() => client.from('phone_numbers').update({ dnc_federal: true }).in('phone_number', part));
     if (error) throw new Error(`Federal Do Not Call flags could not be saved: ${error.message}`);
   }
 
   const idByPhone = new Map<string, string>();
   for (const part of chunk(phoneList, COMMIT_CHUNK_SIZE)) {
-    const { data, error } = await client.from('phone_numbers').select('id,phone_number').in('phone_number', part);
+    const { data, error } = await retry(() => client.from('phone_numbers').select('id,phone_number').in('phone_number', part));
     if (error) throw new Error(`Phone numbers could not be read back: ${error.message}`);
     for (const row of data ?? []) idByPhone.set(row.phone_number as string, row.id as string);
   }
@@ -794,7 +861,7 @@ async function savePhones(
     }
   }
   for (const part of chunk(links, COMMIT_CHUNK_SIZE)) {
-    const { error } = await client.from('property_phones').upsert(part, { onConflict: 'property_id,phone_number_id', ignoreDuplicates: true });
+    const { error } = await retry(() => client.from('property_phones').upsert(part, { onConflict: 'property_id,phone_number_id', ignoreDuplicates: true }));
     if (error) throw new Error(`Phone links could not be saved: ${error.message}`);
   }
 
@@ -803,7 +870,7 @@ async function savePhones(
     .filter((id): id is string => !!id)
     .map((id) => ({ phone_number_id: id, suppression_type: 'dnc', source: 'import' }));
   for (const part of chunk(suppressions, COMMIT_CHUNK_SIZE)) {
-    const { error } = await client.from('phone_suppressions').upsert(part, { onConflict: 'phone_number_id,suppression_type', ignoreDuplicates: true });
+    const { error } = await retry(() => client.from('phone_suppressions').upsert(part, { onConflict: 'phone_number_id,suppression_type', ignoreDuplicates: true }));
     if (error) throw new Error(`Do Not Call suppressions could not be saved: ${error.message}`);
   }
 
@@ -821,11 +888,21 @@ export async function commitImport(args: {
   phones?: Map<string, PhoneLink[]>;
   // Labels for this upload, such as "Lafayette 2026" or "direct mail wave 3". Kept on the batch (migration 066).
   tags?: string[];
-  sourceFiles?: { name: string; csv: string }[];
+  // `mapping` says which column of the file is which. It is kept with the files so an interrupted import can be finished.
+  sourceFiles?: { name: string; csv: string; mapping?: Mapping }[];
   onProgress?: (done: number, total: number) => void;
+  // Called once the batch record exists, so the screen knows which batch this tab is working on.
+  onBatch?: (batchId: string) => void;
+  // Called with the name of each step after the property inserts, so the screen can say what is happening.
+  onStage?: (stage: string) => void;
 }): Promise<CommitResult> {
   if (!supabase) throw new Error('The database is not connected, so the import cannot be saved.');
   const client = supabase;
+
+  // Stage timings go to the console as "[import timing] ..." so a slow save can be traced to its stage.
+  const commitStart = performance.now();
+  const stageLog = (stage: string, since: number, extra = '') =>
+    console.info(`[import timing] ${stage}: ${Math.round(performance.now() - since)} ms${extra ? ` (${extra})` : ''}`);
 
   const sourceChars = (args.sourceFiles ?? []).reduce((sum, f) => sum + f.csv.length, 0);
   const keepSourceFiles = sourceChars > 0 && sourceChars <= SOURCE_FILES_MAX_CHARS;
@@ -854,34 +931,57 @@ export async function commitImport(args: {
     throw new Error(`The import could not be started: ${created.error?.message ?? 'no batch id returned'}`);
   }
   const batchId = created.data.id as string;
+  args.onBatch?.(batchId);
 
+  // The original files are also kept in the project folder "land portal data" (development server only), whatever their
+  // size, so an interrupted import can be finished from them. It runs while the rows are saved and never stops the import.
+  const given = args.sourceFiles ?? [];
+  const withMapping = given.filter((f): f is { name: string; csv: string; mapping: Mapping } => f.mapping !== undefined);
+  const folderSave: Promise<boolean> =
+    given.length > 0 && withMapping.length === given.length
+      ? saveImportFiles(batchId, { filename: args.filename, purchaseDate: args.purchaseDate, tags: args.tags ?? [] }, withMapping)
+      : Promise.resolve(false);
+
+  stageLog('start batch record', commitStart);
+  const buildStart = performance.now();
   const rows = args.buildRows(batchId);
+  stageLog('build insert rows', buildStart, `${rows.length} rows`);
   let committed = 0;
   let failed = 0;
   let firstError: string | null = null;
   const propertyIds = new Map<string, string>();
-  // Batches of 500 rows, several in flight at once. A batch that fails on a timeout or a dropped connection is retried;
-  // a batch that still fails is counted as failed and the rest carry on.
-  const pieces = chunk(rows, COMMIT_CHUNK_SIZE);
+  // Queue of 100-row inserts, COMMIT_CONCURRENCY in flight at once. A piece that fails on a timeout or a dropped
+  // connection is retried; a piece that still fails is counted as failed and the rest carry on.
+  const pieces = chunk(rows, PROPERTY_INSERT_SIZE);
+  const insertStart = performance.now();
+  // The saved-row count is written to the batch every few seconds, so the import history shows real numbers while the
+  // import runs, and still does if the page is reloaded. A failed write here never stops the import.
+  let lastProgressSave = 0;
+  const saveProgress = async (force = false) => {
+    const now = performance.now();
+    if (!force && now - lastProgressSave < PROGRESS_SAVE_MS) return;
+    lastProgressSave = now;
+    await client.from('import_batches').update({ committed_rows: committed, failed_rows: failed }).eq('id', batchId);
+  };
   await runQueue(pieces, COMMIT_CONCURRENCY, async (piece) => {
-    const { data, error } = await withRetry(
-      () => client.from('properties').insert(piece).select('id,internal_id'),
-      COMMIT_RETRIES,
-    );
-    if (error) {
-      failed += piece.length;
-      firstError ??= error.message;
-    } else {
-      committed += piece.length;
-      for (const row of data ?? []) propertyIds.set(row.internal_id as string, row.id as string);
-    }
+    const result = await insertPiece(client, piece);
+    failed += result.failed;
+    committed += piece.length - result.failed;
+    firstError ??= result.error;
+    for (const row of result.saved) propertyIds.set(row.internal_id, row.id);
     args.onProgress?.(Math.min(committed + failed, rows.length), rows.length);
+    await saveProgress();
   });
+  await saveProgress(true);
+
+  stageLog('insert properties', insertStart, `${pieces.length} insert calls of up to ${PROPERTY_INSERT_SIZE} rows, ${committed} saved, ${failed} failed, ${ratePerSecond(committed + failed, performance.now() - insertStart)}`);
 
   let phonesLinked = 0;
   let dncNumbers = 0;
   let phoneError: string | null = null;
   if (args.phones && args.phones.size > 0 && propertyIds.size > 0) {
+    args.onStage?.(IMPORT_STAGES.phones);
+    const phoneStart = performance.now();
     try {
       const result = await savePhones(client, args.phones, propertyIds, batchId);
       phonesLinked = result.linked;
@@ -889,17 +989,27 @@ export async function commitImport(args: {
     } catch (error) {
       phoneError = error instanceof Error ? error.message : 'Phone numbers could not be saved.';
     }
+    stageLog('save phone numbers', phoneStart, `${phonesLinked} links, ${dncNumbers} DNC`);
   }
 
   // Line the new properties up with the conversations already in the system: link conversations by phone and owner,
   // then mark the responders. A failure here does not undo the import; the next sync cycle repeats both steps.
   let alignError: string | null = null;
+  const alignStart = performance.now();
   if (committed > 0) {
-    const matched = await client.rpc('sc_match_conversations');
-    const marked = matched.error ? matched : await client.rpc('sc_mark_responders');
-    if (matched.error || marked.error) alignError = (matched.error ?? marked.error)?.message ?? 'Matching failed.';
+    args.onStage?.(IMPORT_STAGES.matching);
+    alignError = await matchConversationsInParts(client);
+    if (!alignError) {
+      args.onStage?.(IMPORT_STAGES.responders);
+      const marked = await retry(() => client.rpc('sc_mark_responders'));
+      if (marked.error) alignError = marked.error.message;
+    }
+    stageLog('match conversations', alignStart);
   }
 
+  args.onStage?.(IMPORT_STAGES.finishing);
+  const filesInFolder = await folderSave;
+  if (!filesInFolder && given.length > 0) console.info('[import] the original files were not saved to the "land portal data" folder (it needs the development server)');
   const status: ImportBatchRecord['status'] =
     failed === 0 ? 'completed' : committed === 0 ? 'failed' : 'completed_with_errors';
 
@@ -916,7 +1026,129 @@ export async function commitImport(args: {
     throw new Error(`Rows were saved, but the batch status could not be updated: ${finished.error.message}`);
   }
 
-  return { batchId, committed, failed, firstError, phonesLinked, dncNumbers, phoneError };
+  stageLog('import total', commitStart, `${committed} saved, ${failed} failed, ${ratePerSecond(committed + failed, performance.now() - commitStart)}`);
+  return { batchId, committed, failed, firstError, phonesLinked, dncNumbers, phoneError, filesInFolder };
+}
+
+// The original files of an import, read back so an interrupted import can be finished. Each file comes from the project
+// folder "land portal data" when it is there, and from the copy kept on the batch itself otherwise. The column mapping
+// saved with the files is used; for an older copy that has none, it is guessed again from the file's own columns.
+async function loadImportFiles(
+  batchId: string,
+  stored: { name: string; csv: string; mapping?: Mapping }[],
+): Promise<{ files: BatchFile[]; fromFolder: boolean }> {
+  const manifest = await readImportManifest(batchId);
+  const entries = manifest
+    ? manifest.files.map((f) => ({ name: f.name, stored: f.stored as string | null, mapping: f.mapping as Mapping | undefined }))
+    : stored.map((f) => ({ name: f.name, stored: null as string | null, mapping: f.mapping }));
+  if (entries.length === 0) {
+    throw new Error('The original files of this import were not saved, so it cannot be finished. Import the file again to add any rows that are missing.');
+  }
+  const files: BatchFile[] = [];
+  for (const entry of entries) {
+    let csv = entry.stored ? await readImportFile(batchId, entry.stored) : null;
+    csv ??= stored.find((f) => f.name === entry.name)?.csv ?? null;
+    if (csv === null) throw new Error(`The saved copy of "${entry.name}" could not be read, so this import cannot be finished.`);
+    const table = parseCsv(csv);
+    files.push({ name: entry.name, table, mapping: entry.mapping ?? autoMap(table[0] ?? [], table.slice(1)).mapping });
+  }
+  return { files, fromFolder: manifest !== null };
+}
+
+// Finishes an import that was interrupted (the page was reloaded or the tab closed while it ran). The properties it had
+// already saved stay exactly as they are. This reads the original files back, saves their phone numbers, matches the
+// conversations, marks the responders, and closes the batch with what is really in the database. Every step is safe to
+// repeat (numbers and links are saved only when missing), so finishing an import twice does no harm.
+// Rows that were never saved are not inserted here: importing the file again adds them, and the rows already saved are
+// skipped as owned.
+export async function resumeImportBatch(args: {
+  batchId: string;
+  onProgress?: (done: number, total: number) => void;
+  onStage?: (stage: string) => void;
+}): Promise<CommitResult> {
+  if (!supabase) throw new Error('The database is not connected, so the import cannot be finished.');
+  const client = supabase;
+  const batchId = args.batchId;
+  args.onStage?.(IMPORT_STAGES.reading);
+
+  const found = await client
+    .from('import_batches')
+    .select('id,status,new_rows,created_by,source_files')
+    .eq('id', batchId)
+    .single();
+  if (found.error || !found.data) throw new Error(`The import could not be found: ${found.error?.message ?? 'no record'}`);
+  const batch = found.data as { id: string; status: string; new_rows: number; created_by: string; source_files: { name: string; csv: string; mapping?: Mapping }[] | null };
+  if (batch.status !== 'processing') throw new Error('This import has already finished.');
+  const user = await client.auth.getUser();
+  if (user.data.user?.id !== batch.created_by) throw new Error('Only the person who started this import can finish it.');
+
+  const { files, fromFolder } = await loadImportFiles(batchId, batch.source_files ?? []);
+
+  // The properties this import saved, by internal ID. Paged by id, 1,000 at a time, through the batch's index.
+  const propertyIds = new Map<string, string>();
+  let after: string | null = null;
+  for (;;) {
+    const cursor: string | null = after;
+    const { data, error } = await retry(() => {
+      const query = client.from('properties').select('id,internal_id').eq('import_batch_id', batchId).order('id').limit(1000);
+      return cursor ? query.gt('id', cursor) : query;
+    });
+    if (error) throw new Error(`The saved properties could not be read: ${error.message}`);
+    const page = (data ?? []) as { id: string; internal_id: string }[];
+    for (const row of page) propertyIds.set(row.internal_id, row.id);
+    if (page.length < 1000) break;
+    after = page[page.length - 1].id;
+  }
+  const committed = propertyIds.size;
+  args.onProgress?.(committed, Math.max(batch.new_rows, committed));
+
+  const { phones, rowsChecked, rowsMatched } = buildResumePhones(files, new Set(propertyIds.keys()));
+  if (committed > 0 && rowsChecked > 0 && rowsMatched === 0) {
+    throw new Error(`The saved files do not match the ${committed} properties of this import (0 of ${rowsChecked} rows matched). Nothing was changed.`);
+  }
+
+  let phonesLinked = 0;
+  let dncNumbers = 0;
+  let phoneError: string | null = null;
+  if (phones.size > 0) {
+    args.onStage?.(IMPORT_STAGES.phones);
+    try {
+      const result = await savePhones(client, phones, propertyIds, batchId);
+      phonesLinked = result.linked;
+      dncNumbers = result.dnc;
+    } catch (error) {
+      phoneError = error instanceof Error ? error.message : 'Phone numbers could not be saved.';
+    }
+  }
+
+  let alignError: string | null = null;
+  if (committed > 0) {
+    args.onStage?.(IMPORT_STAGES.matching);
+    alignError = await matchConversationsInParts(client);
+    if (!alignError) {
+      args.onStage?.(IMPORT_STAGES.responders);
+      const marked = await retry(() => client.rpc('sc_mark_responders'));
+      if (marked.error) alignError = marked.error.message;
+    }
+  }
+
+  args.onStage?.(IMPORT_STAGES.finishing);
+  const missing = Math.max(0, batch.new_rows - committed);
+  const note =
+    missing > 0
+      ? `${missing} of ${batch.new_rows} rows were never saved because the import was interrupted. Import the file again to add them; the rows already saved are skipped.`
+      : null;
+  const summary = [note, phoneError, alignError].filter((part): part is string => part !== null).join(' ') || null;
+  const finished = await client
+    .from('import_batches')
+    .update({ committed_rows: committed, failed_rows: missing, status: finishedStatus(batch.new_rows, committed), error_summary: summary })
+    .eq('id', batchId)
+    .select('id');
+  if (finished.error || (finished.data ?? []).length === 0) {
+    throw new Error(`The import was finished, but its record could not be updated: ${finished.error?.message ?? 'no permission'}`);
+  }
+
+  return { batchId, committed, failed: missing, firstError: note, phonesLinked, dncNumbers, phoneError, filesInFolder: fromFolder };
 }
 
 export async function listImportBatches(limit = 50): Promise<ImportBatchRecord[]> {
@@ -1129,11 +1361,21 @@ export async function getImportBatchFiles(batchId: string): Promise<{ name: stri
 // for signed-in users because the tables have no delete policy, so the removal runs inside the database.
 export async function discardImportBatch(batchId: string): Promise<{ properties: number }> {
   if (!supabase) throw new Error('The database is not connected.');
-  const { data, error } = await supabase.rpc('discard_import_batch', { p_batch: batchId });
-  if (error) throw new Error(`The import could not be discarded: ${error.message}`);
-  const result = data as { properties_removed: number; batches_removed: number };
-  if (result.batches_removed !== 1) throw new Error('The import was not removed. Check that your account can discard imports.');
-  return { properties: result.properties_removed };
+  const client = supabase;
+  // A large import is removed a part at a time (migration 083), each part retried on a timeout, because one statement
+  // over tens of thousands of properties runs past the API's statement timeout.
+  let properties = 0;
+  for (;;) {
+    const { data, error } = await withRetry(
+      () => client.rpc('discard_import_batch_part', { p_batch: batchId, p_limit: DISCARD_PART_SIZE }),
+      COMMIT_RETRIES,
+      COMMIT_RETRY_DELAY_MS,
+    );
+    if (error) throw new Error(`The import could not be discarded: ${error.message}`);
+    const result = data as { properties_removed: number; batches_removed: number };
+    properties += result.properties_removed;
+    if (result.batches_removed === 1) return { properties };
+  }
 }
 
 export interface ExportClaim {
@@ -1246,7 +1488,10 @@ export async function getDashboardSummary(): Promise<DashboardSummary> {
       responded: 0, reached_1: 0, reached_2: 0, reached_3: 0, counties: [],
     };
   }
-  const { data, error } = await supabase.rpc('dashboard_summary');
+  // The function can run past the database's statement limit (code 57014) while the database is busy. A timeout is
+  // retried twice, 1.5 s and 3 s apart, before the dashboard shows an error.
+  const client = supabase;
+  const { data, error } = await withRetry(() => client.rpc('dashboard_summary'), 2, 1500);
   if (error) throw new Error(`Could not load the dashboard: ${error.message}`);
   const raw = (data ?? {}) as Record<string, unknown>;
   const num = (key: string) => Number(raw[key] ?? 0);
@@ -1324,24 +1569,30 @@ export async function getActivity(): Promise<DataResult<ActivityEvent[]>> {
     ((people.data ?? []) as { id: string; full_name: string | null; email: string }[]).map((p) => [p.id, p.full_name || p.email]),
   );
   const name = (id: unknown) => (typeof id === 'string' ? (who.get(id) ?? 'Someone') : 'Someone');
+  // A multi-file import stores every file name in one comma-separated string. Show the first file and a count, so one
+  // entry doesn't fill the whole activity panel.
+  const files = (value: unknown): string => {
+    const parts = String(value ?? '').split(/(?<=\.(?:csv|xlsx?|txt)),\s*/i).filter(Boolean);
+    return parts.length > 1 ? `${parts[0]} and ${parts.length - 1} more files` : String(value ?? '');
+  };
 
   const events: ActivityEvent[] = [
     ...((imports.data ?? []) as unknown as Record<string, unknown>[]).map((r) => ({
       id: `import:${r.id}`,
       user: name(r.created_by),
-      action: `Imported ${r.filename} (${Number(r.new_rows ?? 0).toLocaleString('en-US')} new properties)`,
+      action: `Imported ${files(r.filename)} (${Number(r.new_rows ?? 0).toLocaleString('en-US')} new properties)`,
       at: r.created_at as string,
     })),
     ...((exports.data ?? []) as unknown as Record<string, unknown>[]).map((r) => ({
       id: `export:${r.id}`,
       user: name(r.created_by),
-      action: `Exported ${r.filename} (${Number(r.parcel_count ?? 0).toLocaleString('en-US')} parcels)`,
+      action: `Exported ${files(r.filename)} (${Number(r.parcel_count ?? 0).toLocaleString('en-US')} parcels)`,
       at: r.created_at as string,
     })),
     ...((history.data ?? []) as unknown as Record<string, unknown>[]).map((r) => ({
       id: `history:${r.id}`,
       user: name(r.created_by),
-      action: `SmarterContact history ${r.filename} (${Number(r.contacts_linked ?? 0).toLocaleString('en-US')} contacts linked)`,
+      action: `SmarterContact history ${files(r.filename)} (${Number(r.contacts_linked ?? 0).toLocaleString('en-US')} contacts linked)`,
       at: r.created_at as string,
     })),
     ...((campaigns.data ?? []) as unknown as Record<string, unknown>[]).map((r) => ({

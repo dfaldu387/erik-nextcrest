@@ -7,6 +7,7 @@ import { SkipTraceSyncPanel } from '@/components/skiptrace/SkipTraceSyncPanel';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { EmptyState, ErrorState } from '@/components/ui/States';
 import { createSkipTrace, getSkipTrace, type SkipTraceCreated } from '@/lib/landportal';
+import { downloadCsv, toCsv } from '@/lib/csv';
 import { formatCount, formatTime } from '@/lib/format';
 import { buildSkipTraceOrder, MAX_ORDER_OWNERS } from '@/lib/skipTraceOrder';
 import {
@@ -85,6 +86,18 @@ export function SkipTrace() {
   });
 
   const status = useMutation({ mutationFn: (jobId: string) => getSkipTrace(jobId) });
+
+  // Exports the owners found (with their skip-trace status) so they can be sent to another skip-tracing provider.
+  // The owner key is included so the provider's results can be imported back and matched to the same owner.
+  const exportOwners = (only: 'all' | 'new') => {
+    const list = only === 'new' ? fresh : rows;
+    const csv = toCsv(
+      ['nc_owner_key', 'Owner', 'Mailing address', 'Mailing city', 'Mailing state', 'Mailing zip', 'APN', 'Property state', 'County', 'Skip-trace status'],
+      list.map((r) => [r.ownerKey, r.ownerName, r.mailingAddress, r.mailingCity, r.mailingState, r.mailingZip, r.apn, r.propertyState, r.county, STATUS_LABEL[r.skipStatus]]),
+    );
+    const place = [searched?.state, searched?.county].filter(Boolean).join('-').replace(/\s+/g, '_') || 'all';
+    downloadCsv(`skip-trace-owners-${place}-${only}.csv`, csv);
+  };
 
   const placeOrder = () => {
     const tokens = testMode ? 'No tokens are used (test run, simulated results).' : `This uses ${formatCount(fresh.length)} skip-trace tokens. Rows with no match are refunded when the job finishes.`;
@@ -185,6 +198,15 @@ export function SkipTrace() {
               {!testMode && fresh.length > 0 && (
                 <span className="text-sm text-muted-foreground">Uses {formatCount(fresh.length)} skip-trace tokens.</span>
               )}
+            </div>
+            <div className="flex flex-wrap items-center gap-3 border-t border-border pt-3">
+              <button type="button" className="btn-ghost h-9" disabled={rows.length === 0} onClick={() => exportOwners('all')}>
+                Export all {formatCount(rows.length)} owners (CSV)
+              </button>
+              <button type="button" className="btn-ghost h-9" disabled={fresh.length === 0} onClick={() => exportOwners('new')}>
+                Export new owners only (CSV)
+              </button>
+              <span className="text-xs text-muted-foreground">For another skip-tracing provider. Keep the nc_owner_key column so results import back to the same owner.</span>
             </div>
             {order.isError && (
               <p role="alert" className="text-sm text-red-700 dark:text-red-300">

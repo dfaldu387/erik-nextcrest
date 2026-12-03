@@ -38,47 +38,80 @@ export interface PropertyInsert {
   import_fields?: Record<string, string>;
 }
 
-// Header lookup, ignoring case and extra spaces, so "Mail Full Address" and "mail full address" both match.
-function valueOf(headers: string[], cells: string[], name: string): string {
-  const wanted = name.toLowerCase();
-  const index = headers.findIndex((h) => h.replace(/\s+/g, ' ').trim().toLowerCase() === wanted);
-  return index >= 0 ? (cells[index] ?? '').replace(/\s+/g, ' ').trim() : '';
-}
-
 function numberOrNull(raw: string): number | null {
   const value = Number(raw.replace(/[$,\s]/g, ''));
   return raw.trim() !== '' && Number.isFinite(value) ? value : null;
 }
 
+const squash = (text: string): string => text.replace(/\s+/g, ' ').trim();
+
+/**
+ * Reads the property details out of the rows of one file. Everything that depends only on the header row (which column
+ * holds Latitude, which header names are kept in import_fields) is worked out once here, not once per row. A header is
+ * found ignoring case and extra spaces, so "Mail Full Address" and "mail full address" both match; the first match wins.
+ */
+export function propertyDetailsReader(headers: string[]): (cells: string[]) => Partial<PropertyInsert> {
+  const firstIndex = new Map<string, number>();
+  const keys = headers.map((header, index) => {
+    const key = squash(header);
+    const lookup = key.toLowerCase();
+    if (!firstIndex.has(lookup)) firstIndex.set(lookup, index);
+    return key;
+  });
+  const at = (name: string) => firstIndex.get(name.toLowerCase()) ?? -1;
+  const columns = {
+    address: at('Parcel Full Address'),
+    city: at('Parcel City'),
+    mailAddress: at('Mail Full Address'),
+    mailCity: at('Mail City'),
+    mailState: at('Mail State'),
+    mailZip: at('Mail Zip'),
+    latitude: at('Latitude'),
+    longitude: at('Longitude'),
+    landUse: at('Land Use'),
+    zoning: at('Zoning'),
+    assessed: at('Total Assessed Value'),
+    market: at('Total Market Value'),
+    year: at('Year Built'),
+  };
+
+  return (cells) => {
+    const value = (index: number) => (index >= 0 ? squash(cells[index] ?? '') : '');
+    const text = (index: number) => value(index) || null;
+    const importFields: Record<string, string> = {};
+    for (let index = 0; index < keys.length; index += 1) {
+      const key = keys[index];
+      if (!key) continue;
+      const cell = squash(cells[index] ?? '');
+      if (cell) importFields[key] = cell;
+    }
+    const year = numberOrNull(value(columns.year));
+    return {
+      address: text(columns.address),
+      city: text(columns.city),
+      mailing_address: text(columns.mailAddress),
+      mailing_city: text(columns.mailCity),
+      mailing_state: text(columns.mailState),
+      mailing_zip: text(columns.mailZip),
+      latitude: numberOrNull(value(columns.latitude)),
+      longitude: numberOrNull(value(columns.longitude)),
+      land_use: text(columns.landUse),
+      zoning: text(columns.zoning),
+      assessed_value: numberOrNull(value(columns.assessed)),
+      market_value: numberOrNull(value(columns.market)),
+      year_built: year !== null && year > 0 ? Math.round(year) : null,
+      import_fields: importFields,
+    };
+  };
+}
+
 /**
  * The property details of one file row: the fields the screens show, plus every non-empty column of the row
  * (import_fields), keyed by the file's own header. The mailing address comes from "Mail Full Address" and friends.
+ * For many rows of one file, build propertyDetailsReader(headers) once and call it per row.
  */
 export function propertyDetailsFrom(headers: string[], cells: string[]): Partial<PropertyInsert> {
-  const importFields: Record<string, string> = {};
-  headers.forEach((header, index) => {
-    const value = (cells[index] ?? '').replace(/\s+/g, ' ').trim();
-    const key = header.replace(/\s+/g, ' ').trim();
-    if (key && value) importFields[key] = value;
-  });
-  const text = (name: string) => valueOf(headers, cells, name) || null;
-  const year = numberOrNull(valueOf(headers, cells, 'Year Built'));
-  return {
-    address: text('Parcel Full Address'),
-    city: text('Parcel City'),
-    mailing_address: text('Mail Full Address'),
-    mailing_city: text('Mail City'),
-    mailing_state: text('Mail State'),
-    mailing_zip: text('Mail Zip'),
-    latitude: numberOrNull(valueOf(headers, cells, 'Latitude')),
-    longitude: numberOrNull(valueOf(headers, cells, 'Longitude')),
-    land_use: text('Land Use'),
-    zoning: text('Zoning'),
-    assessed_value: numberOrNull(valueOf(headers, cells, 'Total Assessed Value')),
-    market_value: numberOrNull(valueOf(headers, cells, 'Total Market Value')),
-    year_built: year !== null && year > 0 ? Math.round(year) : null,
-    import_fields: importFields,
-  };
+  return propertyDetailsReader(headers)(cells);
 }
 
 // Stable identity for a parcel: state, county and normalized APN. Matches the duplicate check.
@@ -103,7 +136,7 @@ export function buildCommitRows(
   let index = 0;
 
   for (const file of files) {
-    const headers = file.table[0] ?? [];
+    const readDetails = propertyDetailsReader(file.table[0] ?? []);
     for (const cells of file.table.slice(1)) {
       const verdict = reviewed[index];
       index += 1;
@@ -127,7 +160,7 @@ export function buildCommitRows(
         marketing_status: 'never_contacted',
         total_contacts: 0,
         import_batch_id: batchId,
-        ...propertyDetailsFrom(headers, cells),
+        ...readDetails(cells),
       });
     }
   }
@@ -187,6 +220,34 @@ export function buildCommitPhones(files: BatchFile[], reviewed: ReviewRow[]): Ma
     }
   }
   return out;
+}
+
+// Phone numbers for the properties of an import that was interrupted, read back from its saved files. `saved` holds the
+// internal IDs of the properties that are in the database for the batch. Uses the same row checks and the same internal
+// ID as buildCommitRows, so a number is linked to exactly the property the row created. Rows whose property was not
+// saved are left out. The number of rows looked at and of rows matched to a saved property is returned too, so a wrong
+// column mapping shows up as "matched 0" instead of silently linking nothing.
+export function buildResumePhones(
+  files: BatchFile[],
+  saved: ReadonlySet<string>,
+): { phones: Map<string, PhoneLink[]>; rowsChecked: number; rowsMatched: number } {
+  const phones = new Map<string, PhoneLink[]>();
+  let rowsChecked = 0;
+  let rowsMatched = 0;
+  for (const file of files) {
+    const headers = file.table[0] ?? [];
+    for (const cells of file.table.slice(1)) {
+      const mapped = mapRow(cells, file.mapping);
+      if (!mapped.apn.trim() || !mapped.state.trim() || !mapped.county.trim()) continue;
+      rowsChecked += 1;
+      const id = internalIdFor(mapped.state, mapped.county, mapped.apn.trim());
+      if (!saved.has(id)) continue;
+      rowsMatched += 1;
+      const found = extractPhones(headers, cells);
+      if (found.length > 0) phones.set(id, found);
+    }
+  }
+  return { phones, rowsChecked, rowsMatched };
 }
 
 // Tags typed on the upload: trimmed, blanks and repeats dropped, at most 10.

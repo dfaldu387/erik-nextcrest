@@ -2,6 +2,7 @@ import react from '@vitejs/plugin-react'
 import { defineConfig, loadEnv, type Plugin } from 'vite'
 import type { IncomingMessage, ServerResponse } from 'http'
 import path from 'path'
+import { createImportFilesHandler } from './server/importFiles.ts'
 
 const __dirname = import.meta.dirname;
 
@@ -133,12 +134,23 @@ function landportalPlugin(env: Record<string, string>): Plugin {
   };
 }
 
+// Development-only: keeps the original files of each import in the project folder "land portal data" (see server/importFiles.ts).
+function importFilesPlugin(): Plugin {
+  return {
+    name: 'import-files',
+    apply: 'serve',
+    configureServer(server) {
+      server.middlewares.use('/api/import-files', createImportFilesHandler(path.resolve(__dirname, 'land portal data')));
+    },
+  };
+}
+
 export default defineConfig(({ mode }) => {
   const env = loadEnv(mode, process.cwd(), '');
   return {
     // Exactly these public names reach the browser. SUPABASE_SECRET_KEY must never match a prefix here.
     envPrefix: ['VITE_', 'SUPABASE_URL', 'SUPABASE_PUBLISHABLE_KEY', 'SUPABASE_JWKS_URL'],
-    plugins: [react(), landportalPlugin(env)],
+    plugins: [react(), landportalPlugin(env), importFilesPlugin()],
     resolve: {
       alias: {
         '@': path.resolve(__dirname, './src'),

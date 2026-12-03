@@ -1,8 +1,9 @@
 import { Save } from 'lucide-react';
-import { useState } from 'react';
+import { useEffect, useState } from 'react';
 import { toRawCsv } from '@/lib/csv';
 import { buildCommitPhones, buildCommitRows, countsFrom, parseTags } from '@/lib/importCommit';
 import { useImportJob } from '@/lib/importJobs';
+import { plannedStages } from '@/lib/importStages';
 import { commitImport } from '@/services/nextcrestData';
 import { formatCount } from '@/lib/format';
 import type { BatchFile, BatchSummary, ReviewRow } from '@/lib/importReview';
@@ -18,11 +19,13 @@ interface CommitPanelProps {
   reviewed: ReviewRow[];
   summary: BatchSummary;
   filename: string;
+  /** Called once, when the save has finished. The wizard uses it to go back to the upload step. */
+  onSaved?: () => void;
 }
 
 // Saves the new properties from the review to the database, and records the batch.
 // The save runs in the background: the progress bar across the top of the app shows it, and the page can be left.
-export function CommitPanel({ files, reviewed, summary, filename }: CommitPanelProps) {
+export function CommitPanel({ files, reviewed, summary, filename, onSaved }: CommitPanelProps) {
   const { state, start } = useImportJob();
   const [purchaseDate, setPurchaseDate] = useState(todayIso);
   const [tagsText, setTagsText] = useState('');
@@ -35,18 +38,32 @@ export function CommitPanel({ files, reviewed, summary, filename }: CommitPanelP
   const thisBatchRunning = anyRunning && state.label === filename;
   const saved = started && state.status === 'done' && state.label === filename;
 
+  useEffect(() => {
+    if (saved) onSaved?.();
+    // Only the moment the save finishes matters; a new callback identity must not repeat it.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [saved]);
+
   const save = () => {
-    const accepted = start(filename, counts.newRows, (onProgress) =>
-      commitImport({
-        filename,
-        purchaseDate,
-        counts,
-        buildRows: (batchId) => buildCommitRows(files, reviewed, purchaseDate, batchId),
-        phones: buildCommitPhones(files, reviewed),
-        tags,
-        sourceFiles: files.map((f) => ({ name: f.name, csv: toRawCsv(f.table) })),
-        onProgress,
-      }),
+    const phones = buildCommitPhones(files, reviewed);
+    const accepted = start(
+      filename,
+      counts.newRows,
+      (onProgress, onStage, onBatch) =>
+        commitImport({
+          filename,
+          purchaseDate,
+          counts,
+          buildRows: (batchId) => buildCommitRows(files, reviewed, purchaseDate, batchId),
+          phones,
+          tags,
+          sourceFiles: files.map((f) => ({ name: f.name, csv: toRawCsv(f.table), mapping: f.mapping })),
+          onProgress,
+          onStage,
+          onBatch,
+        }),
+      // The steps shown in the top bar. Phone numbers are a step only when the file has some.
+      { stages: plannedStages(phones.size > 0) },
     );
     if (accepted) setStarted(true);
   };
@@ -121,6 +138,7 @@ export function CommitPanel({ files, reviewed, summary, filename }: CommitPanelP
       {saved && state.status === 'done' && (
         <p role="status" className="text-sm text-green-800 dark:text-green-200">
           Saved {formatCount(state.result.committed)} properties. The batch is in the import history below.
+          {state.result.filesInFolder ? ' The original files are in the "land portal data" folder of the project.' : ''}
         </p>
       )}
     </section>

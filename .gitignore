@@ -37,6 +37,9 @@ docs/**/*.html
 # Postman collections are not pushed
 postman/
 
+# Original import files hold owner names and mailing addresses, so they are not pushed
+land portal data/
+
 # Test files are not pushed
 tests/
 *.test.ts

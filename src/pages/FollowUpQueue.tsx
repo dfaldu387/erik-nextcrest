@@ -5,6 +5,7 @@ import { DataTable } from '@/components/ui/DataTable';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { ProgressBar } from '@/components/ui/ProgressBar';
 import { EmptyState, ErrorState } from '@/components/ui/States';
+import { PartialRecordsNotice } from '@/components/ui/PartialRecordsNotice';
 import { StatusChip } from '@/components/ui/StatusChip';
 import { useInboxCountsQuery, useInboxQuery, usePropertySummariesQuery, useScopedRecords, useSuppressedPhonesQuery, useTouchSummariesQuery } from '@/hooks/useNextCrestData';
 import { isRecentlyTexted } from '@/services/followUpEngine';
@@ -337,7 +338,9 @@ function InboxListTable({
 }
 
 export function FollowUpQueue() {
-  const { data, isPending, isError, refetch } = useScopedRecords();
+  // Rows show as they arrive; counts and the export wait for the full list so they are never wrong.
+  const { data, isPending, isError, refetch, partial, loadedCount } = useScopedRecords({ allowPartial: true });
+  const loadingMore = isPending || partial;
   const [params, setParams] = useSearchParams();
   const requested = params.get('tab');
   const tab: TabKey = isTab(requested) ? requested : 'today';
@@ -395,7 +398,7 @@ export function FollowUpQueue() {
         title="Follow-Up Queue"
         description="Your daily work. Pick a tab, work down the list, then export the file for SmarterContact."
         actions={
-          <button type="button" className="btn-primary" onClick={exportQueue} disabled={checkingOptOuts || isPending || suppressed.isPending || suppressed.isError || plan.included.length === 0}>
+          <button type="button" className="btn-primary" onClick={exportQueue} disabled={checkingOptOuts || loadingMore || suppressed.isPending || suppressed.isError || plan.included.length === 0}>
             <Download size={16} aria-hidden="true" />
             Export {plan.included.length.toLocaleString('en-US')} for SmarterContact
           </button>
@@ -420,7 +423,11 @@ export function FollowUpQueue() {
               }`}
             >
               {t.label}
-              {count !== null && <span className="ml-2 rounded-full bg-muted px-2 py-0.5 text-xs tabular-nums">{count}</span>}
+              {count !== null && (
+                <span className="ml-2 rounded-full bg-muted px-2 py-0.5 text-xs tabular-nums" title={t.key !== 'awaiting' && loadingMore ? 'Still counting' : undefined}>
+                  {t.key !== 'awaiting' && loadingMore ? '…' : count}
+                </span>
+              )}
             </button>
           );
         })}
@@ -451,14 +458,16 @@ export function FollowUpQueue() {
       ) : isError ? (
         <ErrorState message="The queue could not be loaded." onRetry={() => refetch()} />
       ) : (
-        <div className="card overflow-hidden">
+        <div className="space-y-3">
+          {partial && <PartialRecordsNotice loaded={loadedCount} />}
+          <div className="card overflow-hidden">
           <DataTable<LandRecord>
             caption={activeTab.label}
-            isLoading={isPending}
+            isLoading={isPending || (partial && queue.length === 0)}
             rows={queue}
             rowKey={(r) => r.id}
             empty={
-              queue.length === 0 && !isPending ? (
+              queue.length === 0 && !loadingMore ? (
                 <EmptyState tone="success" title="All caught up" description={activeTab.empty} />
               ) : null
             }
@@ -527,6 +536,7 @@ export function FollowUpQueue() {
             ]}
           />
         </div>
+          </div>
       )}
 
       {/* Reference only: the SmarterContact follow-up labels. The queue above is driven by the rules, not by these labels. */}

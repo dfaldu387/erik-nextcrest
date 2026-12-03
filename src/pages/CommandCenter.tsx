@@ -543,7 +543,7 @@ export function CommandCenter() {
               { label: 'Check properties', hint: 'Search every parcel', to: '/properties', icon: Search },
             ].map((action) => (
               <li key={action.label}>
-                <Link to={action.to} className="flex items-center gap-3 rounded-[10px] px-2 py-2 transition-colors hover:bg-brand-tint">
+                <Link to={action.to} className="flex items-center gap-3 rounded-[10px] px-2 py-2 transition-colors hover:bg-accent">
                   <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-[10px] bg-brand-tint text-brand">
                     <action.icon size={15} aria-hidden="true" />
                   </span>
@@ -624,7 +624,7 @@ export function CommandCenter() {
           ) : (
             <ul className="space-y-3">
               {(activity.data?.data ?? []).map((event) => (
-                <li key={event.id} className="text-[12px]">
+                <li key={event.id} className="text-[12px] [overflow-wrap:anywhere]" title={event.action}>
                   <span className="font-semibold text-foreground">{event.user}</span> <span className="text-muted-foreground">{event.action}</span>
                   <time className="block text-[11px] text-muted-foreground" dateTime={event.at}>{formatTime(event.at)}</time>
                 </li>

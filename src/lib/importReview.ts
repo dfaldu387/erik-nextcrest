@@ -1,6 +1,5 @@
-import type { LandRecord } from '@/data/types';
 import { classifyCandidate, matchKey } from './duplicates';
-import type { DuplicateCheckRow } from './duplicates';
+import type { DuplicateCheckRow, OwnedIndex } from './duplicates';
 import { mapRow } from './importMapping';
 import type { Mapping } from './importMapping';
 import { splitOwner } from './owner';
@@ -37,16 +36,34 @@ function headerIndex(headers: string[], name: string): number {
   return headers.findIndex((h) => h.replace(/\s+/g, ' ').trim().toLowerCase() === name);
 }
 
+// Which columns hold the mailing address, state and ZIP. They depend only on the header row, so they are found once per
+// table and kept, not searched again for every row.
+const mailColumns = new WeakMap<string[][], { address: number; state: number; zip: number }>();
+
+function mailColumnsOf(file: BatchFile): { address: number; state: number; zip: number } {
+  let found = mailColumns.get(file.table);
+  if (!found) {
+    const headers = file.table[0] ?? [];
+    found = {
+      address: headerIndex(headers, MAIL_HEADERS.address),
+      state: headerIndex(headers, MAIL_HEADERS.state),
+      zip: headerIndex(headers, MAIL_HEADERS.zip),
+    };
+    mailColumns.set(file.table, found);
+  }
+  return found;
+}
+
 /** The owner key of one file row (owner name, mailing address, state and ZIP), or null when it cannot be built. */
 export function ownerKeyForRow(file: BatchFile, cells: string[]): string | null {
-  const headers = file.table[0] ?? [];
+  const columns = mailColumnsOf(file);
   const at = (index: number) => (index >= 0 ? (cells[index] ?? '') : '');
   const mapped = mapRow(cells, file.mapping);
   return ownerKey({
     name: mapped.ownerName,
-    address: at(headerIndex(headers, MAIL_HEADERS.address)),
-    state: at(headerIndex(headers, MAIL_HEADERS.state)),
-    zip: at(headerIndex(headers, MAIL_HEADERS.zip)),
+    address: at(columns.address),
+    state: at(columns.state),
+    zip: at(columns.zip),
   });
 }
 
@@ -66,7 +83,7 @@ export function batchOwnerKeys(files: BatchFile[]): string[] {
 // The first occurrence of a parcel is kept as new. Later occurrences in any file are flagged,
 // so a parcel listed in two files is never counted twice.
 // A new parcel whose owner and mailing address match a different owned parcel is flagged for review, not saved.
-export function reviewBatch(files: BatchFile[], owned: Map<string, LandRecord>, ownerMatches: OwnerMatches = new Map()): ReviewRow[] {
+export function reviewBatch(files: BatchFile[], owned: OwnedIndex, ownerMatches: OwnerMatches = new Map()): ReviewRow[] {
   const firstSeen = new Map<string, string>();
   const rows: ReviewRow[] = [];
 
@@ -118,6 +135,35 @@ export function reviewBatch(files: BatchFile[], owned: Map<string, LandRecord>, 
   }
 
   return rows;
+}
+
+// A review row tied back to the line it came from, so it can be found in the original file.
+export interface ReviewedLine {
+  source: string;
+  /** Line number in the file as a spreadsheet shows it: the header is line 1, the first data row is line 2. */
+  line: number;
+  cells: string[];
+  headers: string[];
+  row: ReviewRow;
+}
+
+/**
+ * The rows with the given status (default "review"), each with its file, line number and original cells.
+ * `reviewed` must come from reviewBatch(files, ...) with the same files, in the same order.
+ */
+export function linesWithStatus(files: BatchFile[], reviewed: ReviewRow[], status: ReviewRow["status"] = "review"): ReviewedLine[] {
+  const out: ReviewedLine[] = [];
+  let index = 0;
+  for (const file of files) {
+    const headers = file.table[0] ?? [];
+    const rows = file.table.slice(1);
+    for (let i = 0; i < rows.length; i += 1) {
+      const row = reviewed[index];
+      index += 1;
+      if (row && row.status === status) out.push({ source: file.name, line: i + 2, cells: rows[i], headers, row });
+    }
+  }
+  return out;
 }
 
 export interface BatchSummary {

@@ -21,8 +21,14 @@ export interface DuplicateCheckRow {
   reason: string;
 }
 
-export function buildOwnedIndex(records: LandRecord[]): Map<string, LandRecord> {
-  const index = new Map<string, LandRecord>();
+/** What the review needs to know about an owned parcel: when it was acquired. A full LandRecord satisfies it. */
+export interface OwnedHit {
+  acquiredAt: string;
+}
+export type OwnedIndex = Map<string, OwnedHit>;
+
+export function buildOwnedIndex(records: LandRecord[]): OwnedIndex {
+  const index: OwnedIndex = new Map();
   for (const record of records) {
     index.set(matchKey(record.state, record.county, record.apn), record);
   }
@@ -31,7 +37,7 @@ export function buildOwnedIndex(records: LandRecord[]): Map<string, LandRecord> 
 
 export function classifyCandidate(
   candidate: { apn: string; state: string; county: string },
-  owned: Map<string, LandRecord>,
+  owned: OwnedIndex,
 ): DuplicateCheckRow {
   const apn = candidate.apn.trim();
   if (!normalizeApn(apn)) {

@@ -5,18 +5,21 @@ import type { ReactNode } from 'react';
 import { CommitPanel } from '@/components/import/CommitPanel';
 import { Dropzone } from '@/components/ui/Dropzone';
 import { ProgressBar } from '@/components/ui/ProgressBar';
-import { useRecordsQuery } from '@/hooks/useNextCrestData';
 import { downloadCsv, parseCsv, toCsv } from '@/lib/csv';
 import { buildOwnedIndex } from '@/lib/duplicates';
+import { findOwnedParcels } from '@/lib/ownedParcels';
+import { getRecords } from '@/services/nextcrestData';
 import { formatCount } from '@/lib/format';
 import { autoMap } from '@/lib/autoMap';
 import { MAPPING_TARGETS, isMappingComplete } from '@/lib/importMapping';
 import type { Mapping } from '@/lib/importMapping';
 import { batchOwnerKeys, reviewBatch, summarizeBatch } from '@/lib/importReview';
 import type { BatchFile, ReviewRow } from '@/lib/importReview';
+import { linesWithStatus } from '@/lib/importReview';
 import { findOwnerMatches } from '@/lib/ownerMatches';
+import { timed } from '@/lib/importTiming';
 
-const MAX_BYTES = 10 * 1024 * 1024;
+const MAX_BYTES = 50 * 1024 * 1024;
 const MAX_FILES = 50;
 const STEPS = ['Upload', 'Preview', 'Map fields', 'Review'] as const;
 
@@ -27,29 +30,47 @@ interface StagedFile {
 }
 
 export function ImportWizard() {
-  const { data } = useRecordsQuery();
   const [step, setStep] = useState(0);
   const [files, setFiles] = useState<StagedFile[]>([]);
   const [activeFile, setActiveFile] = useState(0);
   const [message, setMessage] = useState<string | null>(null);
   const [loading, setLoading] = useState(false);
 
-  const owned = useMemo(() => buildOwnedIndex(data?.data ?? []), [data]);
   const allMapped = files.length > 0 && files.every((f) => isMappingComplete(f.mapping));
 
   const batch: BatchFile[] = useMemo(() => files.map((f) => ({ name: f.name, table: f.table, mapping: f.mapping })), [files]);
+  // Which parcels of the batch are already owned is asked of the database, for the parcels of these files only (migration 084).
+  // If the database does not have that function yet, the whole property list is loaded instead, as before. The review waits
+  // for the answer, so a parcel is never called new while the list is still loading.
+  const batchSignature = useMemo(
+    () => files.map((f) => `${f.name}:${f.table.length}:${JSON.stringify(f.mapping)}`).join('|'),
+    [files],
+  );
+  const ownedCheck = useQuery({
+    queryKey: ['import-owned-parcels', batchSignature],
+    queryFn: () => timed('duplicate check in the database', () => findOwnedParcels(batch), () => `${batch.reduce((n, f) => n + Math.max(0, f.table.length - 1), 0)} rows`),
+    enabled: step === 3 && files.length > 0,
+    staleTime: 0,
+    retry: false,
+  });
+  const needsFullList = step === 3 && ownedCheck.isSuccess && ownedCheck.data === null;
+  const fullList = useQuery({ queryKey: ['records'], queryFn: getRecords, enabled: needsFullList });
+  const owned = useMemo(
+    () => (ownedCheck.data ? ownedCheck.data : fullList.data ? buildOwnedIndex(fullList.data.data) : null),
+    [ownedCheck.data, fullList.data],
+  );
   // The review waits for the owner check against every stored property. Until it finishes, nothing is counted.
   const ownerKeys = useMemo(() => (step === 3 ? batchOwnerKeys(batch) : []), [step, batch]);
   const ownerCheck = useQuery({
     queryKey: ['import-owner-matches', ownerKeys.join('|')],
-    queryFn: () => findOwnerMatches(ownerKeys),
+    queryFn: () => timed('owner check', () => findOwnerMatches(ownerKeys), () => `${ownerKeys.length} owner keys`),
     enabled: step === 3 && ownerKeys.length > 0,
     staleTime: 0,
     retry: false,
   });
-  const ownerReady = step === 3 && (ownerKeys.length === 0 || ownerCheck.isSuccess);
+  const ownerReady = step === 3 && owned !== null && (ownerKeys.length === 0 || ownerCheck.isSuccess);
   const reviewed: ReviewRow[] = useMemo(
-    () => (ownerReady ? reviewBatch(batch, owned, ownerCheck.data ?? new Map()) : []),
+    () => (ownerReady && owned ? reviewBatch(batch, owned, ownerCheck.data ?? new Map()) : []),
     [ownerReady, batch, owned, ownerCheck.data],
   );
   const summary = useMemo(() => summarizeBatch(reviewed), [reviewed]);
@@ -64,7 +85,17 @@ export function ImportWizard() {
     try {
       const staged: StagedFile[] = [];
       for (const f of picked) {
-        const table = parseCsv(await f.text());
+        const text = await timed(`read ${f.name}`, () => f.text(), () => `${(f.size / 1_048_576).toFixed(1)} MB`);
+        let rowCount = 0;
+        const table = await timed(
+          `parse ${f.name}`,
+          () => {
+            const parsed = parseCsv(text);
+            rowCount = Math.max(0, parsed.length - 1);
+            return parsed;
+          },
+          () => `${rowCount} rows`,
+        );
         if (table.length < 2) {
           setMessage(`${f.name} needs a header row and at least one property row.`);
           return;
@@ -116,6 +147,22 @@ export function ImportWizard() {
       `cleaned_batch_${stamp}.csv`,
       toCsv(['Source file', 'APN', 'State', 'County', 'FIPS', 'Owner', 'Owner type', 'Result', 'Reason'], rows),
     );
+  };
+
+  // The rows held back for review (same owner and mailing address as a different owned parcel): listed on screen and
+  // downloadable with their original columns, the line number in their file, and the reason.
+  const reviewLines = useMemo(() => linesWithStatus(batch, reviewed), [batch, reviewed]);
+  // One file per source file, named after it: "<original name>_review_<date>.csv".
+  const downloadReviewRows = () => {
+    const stamp = new Date().toISOString().slice(0, 10);
+    const sources = [...new Set(reviewLines.map((l) => l.source))];
+    for (const source of sources) {
+      const lines = reviewLines.filter((l) => l.source === source);
+      const headers = lines[0]?.headers ?? [];
+      const rows = lines.map((l) => [l.source, l.line, l.row.reason, ...l.cells]);
+      const base = source.replace(/\.csv$/i, "").replace(/[\\/:*?"<>|]+/g, "_");
+      downloadCsv(`${base}_review_${stamp}.csv`, toCsv(["Source file", "File line", "Why it needs review", ...headers], rows));
+    }
   };
 
   const canGoNext =
@@ -263,6 +310,27 @@ export function ImportWizard() {
 
       {step === 3 && files.length > 0 && (
         <div className="space-y-6">
+          {(ownedCheck.isPending || (needsFullList && fullList.isPending)) && (
+            <p role="status" className="text-sm text-muted-foreground">
+              Checking which parcels are already in the database…
+            </p>
+          )}
+          {ownedCheck.isError && (
+            <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-red-400 bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200">
+              <span>{ownedCheck.error.message} Nothing can be saved until this check passes.</span>
+              <button type="button" className="btn-ghost" onClick={() => void ownedCheck.refetch()}>
+                Try again
+              </button>
+            </div>
+          )}
+          {fullList.isError && (
+            <div role="alert" className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-red-400 bg-red-50 px-3 py-2 text-sm text-red-800 dark:bg-red-950 dark:text-red-200">
+              <span>The property list could not be loaded. Nothing can be saved until this check passes.</span>
+              <button type="button" className="btn-ghost" onClick={() => void fullList.refetch()}>
+                Try again
+              </button>
+            </div>
+          )}
           {ownerCheck.isPending && ownerKeys.length > 0 && (
             <p role="status" className="text-sm text-muted-foreground">
               Checking owners against every property in the database…
@@ -276,10 +344,10 @@ export function ImportWizard() {
               </button>
             </div>
           )}
-          <CommitPanel files={batch} reviewed={reviewed} summary={summary} filename={files.map((f) => f.name).join(', ')} />
+          <CommitPanel files={batch} reviewed={reviewed} summary={summary} filename={files.map((f) => f.name).join(', ')} onSaved={reset} />
           <div className="card space-y-4 p-5">
             <h2 className="text-base font-semibold">Batch duplicate check</h2>
-            {(data?.data.length ?? 0) === 0 && (
+            {fullList.isSuccess && fullList.data.data.length === 0 && (
               <p className="text-sm text-amber-800 dark:text-amber-300">
                 The database has no properties yet, so only duplicates within these files can be found.
               </p>
@@ -305,6 +373,47 @@ export function ImportWizard() {
               </p>
             )}
           </div>
+
+          {reviewLines.length > 0 && (
+            <div className="card overflow-hidden">
+              <div className="flex flex-col gap-3 border-b border-border p-4 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <h2 className="text-base font-semibold">{formatCount(reviewLines.length)} rows need review</h2>
+                  <p className="text-xs text-muted-foreground">
+                    These are not saved. Each has the same owner and mailing address as a different parcel you already own. Check them, then add any you want in a later import.
+                  </p>
+                </div>
+                <button type="button" className="btn-secondary shrink-0" onClick={downloadReviewRows}>
+                  <Download size={16} aria-hidden="true" /> Download rows to review
+                </button>
+              </div>
+              <div className="max-h-80 overflow-auto p-4">
+                <table className="w-full min-w-[720px] text-left text-xs">
+                  <caption className="sr-only">Rows that need review</caption>
+                  <thead>
+                    <tr className="border-b border-border text-muted-foreground">
+                      <th scope="col" className="px-2 py-2 font-medium">File · line</th>
+                      <th scope="col" className="px-2 py-2 font-medium">APN</th>
+                      <th scope="col" className="px-2 py-2 font-medium">County · State</th>
+                      <th scope="col" className="px-2 py-2 font-medium">Owner</th>
+                      <th scope="col" className="px-2 py-2 font-medium">Why</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {reviewLines.map((l) => (
+                      <tr key={`${l.source}:${l.line}`} className="border-b border-border last:border-0">
+                        <td className="px-2 py-2">{l.source} · {l.line}</td>
+                        <td className="px-2 py-2 font-mono">{l.row.apn || "—"}</td>
+                        <td className="px-2 py-2">{l.row.county ? `${l.row.county}, ${l.row.state}` : "—"}</td>
+                        <td className="px-2 py-2">{l.row.ownerName || "—"}</td>
+                        <td className="px-2 py-2">{l.row.reason}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </div>
+            </div>
+          )}
 
           <div className="card overflow-hidden">
             <div className="p-4">

@@ -4,31 +4,51 @@ export function parseCsv(text: string): string[][] {
   let row: string[] = [];
   let field = '';
   let inQuotes = false;
+  const end = text.length;
+  let i = 0;
 
-  for (let i = 0; i < text.length; i += 1) {
-    const ch = text[i];
+  // Works in runs: inside quotes it jumps to the next quote, outside quotes to the next quote, comma or line break, and
+  // copies the run with one slice. Adding one character at a time was the slowest part of reading a large file.
+  while (i < end) {
     if (inQuotes) {
-      if (ch === '"' && text[i + 1] === '"') {
-        field += '"';
-        i += 1;
-      } else if (ch === '"') {
-        inQuotes = false;
-      } else {
-        field += ch;
+      const quote = text.indexOf('"', i);
+      if (quote === -1) {
+        field += text.slice(i);
+        break;
       }
-    } else if (ch === '"') {
+      field += text.slice(i, quote);
+      if (text.charCodeAt(quote + 1) === 34) {
+        field += '"';
+        i = quote + 2;
+      } else {
+        inQuotes = false;
+        i = quote + 1;
+      }
+      continue;
+    }
+
+    let stop = i;
+    while (stop < end) {
+      const code = text.charCodeAt(stop);
+      if (code === 34 || code === 44 || code === 10 || code === 13) break;
+      stop += 1;
+    }
+    if (stop > i) field += text.slice(i, stop);
+    if (stop >= end) break;
+
+    const code = text.charCodeAt(stop);
+    i = stop + 1;
+    if (code === 34) {
       inQuotes = true;
-    } else if (ch === ',') {
+    } else if (code === 44) {
       row.push(field);
       field = '';
-    } else if (ch === '\n' || ch === '\r') {
-      if (ch === '\r' && text[i + 1] === '\n') i += 1;
+    } else {
+      if (code === 13 && text.charCodeAt(i) === 10) i += 1;
       row.push(field);
       if (row.some((cell) => cell.trim() !== '')) rows.push(row);
       row = [];
       field = '';
-    } else {
-      field += ch;
     }
   }
 

@@ -1,15 +1,19 @@
 import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
-import { Download, Trash2 } from 'lucide-react';
-import { useState } from 'react';
+import { Download, RotateCw, Trash2 } from 'lucide-react';
+import { useEffect, useState } from 'react';
 import { type Column, DataTable } from '@/components/ui/DataTable';
 import { EmptyState, ErrorState } from '@/components/ui/States';
 import { downloadCsv } from '@/lib/csv';
 import { formatCount, formatDate, formatTime } from '@/lib/format';
+import { useImportJob } from '@/lib/importJobs';
+import { isInterrupted } from '@/lib/importResume';
+import { IMPORT_STAGES, plannedResumeStages } from '@/lib/importStages';
 import {
   discardImportBatch,
   getImportBatchFiles,
   type ImportBatchRecord,
   listImportBatches,
+  resumeImportBatch,
 } from '@/services/nextcrestData';
 
 const STATUS_LABEL: Record<ImportBatchRecord['status'], string> = {
@@ -71,22 +75,20 @@ const COLUMNS: Column<ImportBatchRecord>[] = [
     sortValue: (b) => b.existing_rows + b.duplicate_rows + b.invalid_rows + b.missing_apn_rows,
     hideBelow: 'lg',
   },
-  {
-    key: 'status',
-    header: 'Status',
-    cell: (b) => (
-      <span className={b.status === 'completed' ? 'text-green-800 dark:text-green-300' : 'text-amber-800 dark:text-amber-300'}>
-        {STATUS_LABEL[b.status]}
-      </span>
-    ),
-    sortValue: (b) => b.status,
-  },
 ];
 
 export function ImportHistory() {
   const queryClient = useQueryClient();
   const batches = useQuery({ queryKey: ['import-batches'], queryFn: () => listImportBatches() });
   const [actionError, setActionError] = useState<string | null>(null);
+  const { state: job, start } = useImportJob();
+  const activeBatchId = job.status === 'running' ? job.batchId : null;
+  // "Interrupted" depends on the time, so the page keeps its own clock, checked once a minute.
+  const [now, setNow] = useState(() => Date.now());
+  useEffect(() => {
+    const timer = window.setInterval(() => setNow(Date.now()), 60_000);
+    return () => window.clearInterval(timer);
+  }, []);
 
   const download = useMutation({
     mutationFn: (batch: ImportBatchRecord) => getImportBatchFiles(batch.id),
@@ -108,6 +110,23 @@ export function ImportHistory() {
     },
   });
 
+  // Finishes an import that was interrupted, through the same background job as a new import, so the steps show in the top bar.
+  function finish(batch: ImportBatchRecord) {
+    setActionError(null);
+    const started = start(
+      batch.filename,
+      Math.max(batch.new_rows, batch.committed_rows),
+      (onProgress, onStage) => resumeImportBatch({ batchId: batch.id, onProgress, onStage }),
+      {
+        stages: plannedResumeStages(),
+        heading: `Finishing an interrupted import of ${formatCount(batch.new_rows)} properties`,
+        batchId: batch.id,
+        firstStage: IMPORT_STAGES.reading,
+      },
+    );
+    if (!started) setActionError('Another import is running. Wait for it to finish, then try again.');
+  }
+
   function confirmDiscard(batch: ImportBatchRecord) {
     const ok = window.confirm(
       `Discard the import "${batch.filename}"?\n\nIts ${formatCount(batch.committed_rows)} saved properties, their owners and phone links will be deleted. This cannot be undone from the app.`,
@@ -115,11 +134,42 @@ export function ImportHistory() {
     if (ok) discard.mutate(batch);
   }
 
+  const statusColumn: Column<ImportBatchRecord> = {
+    key: 'status',
+    header: 'Status',
+    cell: (b) => {
+      const interrupted = isInterrupted(b, now, activeBatchId);
+      const tone = b.status === 'completed' ? 'text-green-800 dark:text-green-300' : interrupted ? 'text-red-700 dark:text-red-300' : 'text-amber-800 dark:text-amber-300';
+      return (
+        <span
+          className={tone}
+          title={interrupted ? 'This import stopped before it finished. Use the finish button to complete it.' : undefined}
+        >
+          {interrupted ? 'Interrupted' : STATUS_LABEL[b.status]}
+        </span>
+      );
+    },
+    sortValue: (b) => (isInterrupted(b, now, activeBatchId) ? 'interrupted' : b.status),
+  };
+
   const actionsColumn: Column<ImportBatchRecord> = {
     key: 'actions',
     header: 'Actions',
     cell: (b) => (
       <div className="flex justify-end gap-1 whitespace-nowrap">
+        {isInterrupted(b, now, activeBatchId) && (
+          <button
+            type="button"
+            className="btn-ghost h-8 px-2 text-xs"
+            disabled={job.status === 'running'}
+            aria-label={`Finish the import ${b.filename}`}
+            title="Save the phone numbers, match conversations and close this import"
+            onClick={() => finish(b)}
+          >
+            <RotateCw className="mr-1 inline h-3.5 w-3.5" aria-hidden="true" />
+            Finish import
+          </button>
+        )}
         <button
           type="button"
           className="btn-ghost h-8 w-8 p-0"
@@ -143,7 +193,7 @@ export function ImportHistory() {
       </div>
     ),
   };
-  const columns = [...COLUMNS, actionsColumn];
+  const columns = [...COLUMNS, statusColumn, actionsColumn];
 
   return (
     <section aria-labelledby="import-history-heading" className="card overflow-hidden">
