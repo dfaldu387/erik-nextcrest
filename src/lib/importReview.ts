@@ -19,6 +19,8 @@ export interface ReviewRow extends DuplicateCheckRow {
   withinBatchDuplicate: boolean;
   firstSeenIn: string | null;
   fipsMissing: boolean;
+  /** A different parcel the same owner (name + mailing address) already has in the database. Informational only. */
+  sameOwnerParcel?: OwnerMatch;
 }
 
 // A stored property that has the same owner name and mailing address (its owner key), found in the database.
@@ -82,7 +84,9 @@ export function batchOwnerKeys(files: BatchFile[]): string[] {
 // Checks every row against the database, then against the rows already seen in this batch.
 // The first occurrence of a parcel is kept as new. Later occurrences in any file are flagged,
 // so a parcel listed in two files is never counted twice.
-// A new parcel whose owner and mailing address match a different owned parcel is flagged for review, not saved.
+// A new parcel whose owner and mailing address match a DIFFERENT owned parcel is still a new parcel (an owner often has
+// several) and is saved; the other parcel is noted. It used to be set aside "for review" and was never saved - about 380
+// purchased parcels were lost that way (validated against the Land Portal files, Dec 2026).
 export function reviewBatch(files: BatchFile[], owned: OwnedIndex, ownerMatches: OwnerMatches = new Map()): ReviewRow[] {
   const firstSeen = new Map<string, string>();
   const rows: ReviewRow[] = [];
@@ -91,19 +95,19 @@ export function reviewBatch(files: BatchFile[], owned: OwnedIndex, ownerMatches:
     for (const cells of file.table.slice(1)) {
       const mapped = mapRow(cells, file.mapping);
       let result = classifyCandidate({ apn: mapped.apn, state: mapped.state, county: mapped.county }, owned);
+      let sameOwnerParcel: OwnerMatch | undefined;
 
       if (result.status === 'new') {
         const key = ownerKeyForRow(file, cells);
         const hit = key ? ownerMatches.get(key) : undefined;
         if (hit) {
           const sameParcel = matchKey(hit.state, hit.county, hit.apn) === matchKey(mapped.state, mapped.county, mapped.apn);
-          result = sameParcel
-            ? { ...result, status: 'owned', reason: 'Already in your database' }
-            : {
-                ...result,
-                status: 'review',
-                reason: `Same owner and mailing address as parcel ${hit.apn} (${hit.county}, ${hit.state}). Check before adding.`,
-              };
+          if (sameParcel) {
+            result = { ...result, status: 'owned', reason: 'Already in your database' };
+          } else {
+            sameOwnerParcel = hit;
+            result = { ...result, reason: `Not in your database. The same owner also has parcel ${hit.apn} (${hit.county}, ${hit.state}).` };
+          }
         }
       }
 
@@ -130,6 +134,7 @@ export function reviewBatch(files: BatchFile[], owned: OwnedIndex, ownerMatches:
         withinBatchDuplicate,
         firstSeenIn,
         fipsMissing: mapped.fips === '',
+        ...(sameOwnerParcel ? { sameOwnerParcel } : {}),
       });
     }
   }

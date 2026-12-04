@@ -6,7 +6,9 @@ import { PageHeader } from '@/components/ui/PageHeader';
 import { CardSkeleton, EmptyState, ErrorState } from '@/components/ui/States';
 import { StatusChip } from '@/components/ui/StatusChip';
 import { useQuery, useQueryClient } from '@tanstack/react-query';
-import { getCountyMarket, getLeadHistory, getMarketingTimeline, getOwnerProperties, getOwnerSkipTrace, getPropertyChanges, getPropertyRecord, type MarketingTimelineRow } from '@/services/nextcrestData';
+import { getCountyMarket, getLeadHistory, getMarketingTimeline, getOwnerProperties, getOwnerSkipTrace, getPropertyChanges, getPropertyPhones, getPropertyRecord, markPhoneWrongNumber, type MarketingTimelineRow } from '@/services/nextcrestData';
+import { usePropertyFactsQuery } from '@/hooks/useNextCrestData';
+import { fullPropertyAddress } from '@/lib/inboxFilters';
 import { clearPropertyFollowUp, getChatDateSuggestion, getPropertyFollowUp, setPropertyFollowUp } from '@/services/followUpEngine';
 import { formatScheduleDate } from '@/lib/followUpSchedule';
 import type { LandRecord, MarketingStatus } from '@/data/types';
@@ -261,6 +263,10 @@ function OwnerPropertiesPanel({ propertyId }: { propertyId: string }) {
 function OwnershipTab({ record }: { record: LandRecord }) {
   const owner = splitOwner(record.ownerName);
   const phone = normalizePhone(record.phone);
+  const facts = usePropertyFactsQuery(record.id);
+  const mailing = facts.data
+    ? fullPropertyAddress({ street: facts.data.mailingAddress, city: facts.data.mailingCity, state: facts.data.mailingState, zip: facts.data.mailingZip })
+    : '';
   return (
     <div className="grid gap-6 lg:grid-cols-2">
       <Panel title="Owner">
@@ -271,16 +277,104 @@ function OwnershipTab({ record }: { record: LandRecord }) {
             ['First name (for SmarterContact)', owner.first || NOT_RECORDED],
             ['Last name (for SmarterContact)', owner.isEntity ? 'Not used for entities' : owner.last || NOT_RECORDED],
             ['Phone on file', phone ? record.phone : NOT_RECORDED],
-            ['Mailing address', NOT_RECORDED],
+            ["Owner's mailing address", facts.isPending ? 'Loading…' : mailing || NOT_RECORDED],
             ['Email', NOT_RECORDED],
           ]}
         />
       </Panel>
+      <PhoneNumbersPanel propertyId={record.id} />
       <p className="text-sm text-muted-foreground lg:col-span-2">
         Entities such as LLCs, trusts and corporations keep their full name in First Name. They are never split into a first and last name.
+        The mailing address is where the owner receives mail; it is not the property's location.
       </p>
       <SkipTracePanel propertyId={record.id} />
     </div>
+  );
+}
+
+const SOURCE_LABEL: Record<string, string> = { import: 'Purchase file', skip_trace: 'Skip trace' };
+
+// Every number linked to the property, with where it came from and whether it may be texted. A number can be marked as a
+// wrong number here; it stays in the list (history is kept) but is left out of campaign exports and re-skip candidates.
+function PhoneNumbersPanel({ propertyId }: { propertyId: string }) {
+  const queryClient = useQueryClient();
+  const phones = useQuery({ queryKey: ['property-phones', propertyId], queryFn: () => getPropertyPhones(propertyId) });
+  const [pending, setPending] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<string | null>(null);
+  const [note, setNote] = useState<{ tone: 'ok' | 'error'; text: string } | null>(null);
+
+  const mark = async (number: string) => {
+    setPending(number);
+    setNote(null);
+    try {
+      const result = await markPhoneWrongNumber(number, propertyId);
+      setNote({
+        tone: 'ok',
+        text:
+          result.usableNumbersLeft === 0
+            ? 'Marked as a wrong number. This property has no usable number left, so it now appears on the Data Refresh page for a re-skip.'
+            : 'Marked as a wrong number. It will be left out of campaign exports.',
+      });
+      void queryClient.invalidateQueries({ queryKey: ['property-phones', propertyId] });
+      void queryClient.invalidateQueries({ queryKey: ['refresh-summary'] });
+    } catch (error) {
+      setNote({ tone: 'error', text: error instanceof Error ? error.message : 'The number could not be marked.' });
+    } finally {
+      setPending(null);
+      setConfirming(null);
+    }
+  };
+
+  return (
+    <Panel title="Phone numbers">
+      {phones.isPending && <p className="text-sm text-muted-foreground">Loading…</p>}
+      {phones.isError && <p role="alert" className="text-sm text-red-600 dark:text-red-400">{(phones.error as Error).message}</p>}
+      {phones.data && phones.data.length === 0 && <p className="text-sm text-muted-foreground">No phone numbers linked to this property.</p>}
+      {phones.data && phones.data.length > 0 && (
+        <ul className="divide-y divide-border text-sm">
+          {phones.data.map((p) => {
+            const flags = [p.wrongNumber && 'Wrong number', p.optedOut && 'Opted out', p.dnc && 'DNC'].filter(Boolean) as string[];
+            return (
+              <li key={p.phone} className="flex flex-wrap items-center justify-between gap-2 py-2">
+                <div>
+                  <span className={`font-mono text-xs ${p.wrongNumber ? 'line-through text-muted-foreground' : ''}`}>{p.phone}</span>
+                  <div className="text-xs text-muted-foreground">
+                    {SOURCE_LABEL[p.source] ?? 'Earlier import'}
+                    {p.lineType ? ` · ${p.lineType}` : ''} · added {formatDate(p.addedAt)}
+                  </div>
+                </div>
+                <div className="flex items-center gap-2">
+                  {flags.map((f) => (
+                    <span key={f} className="rounded-full bg-red-100 px-2 py-0.5 text-[11px] font-medium text-red-800 dark:bg-red-950 dark:text-red-200">{f}</span>
+                  ))}
+                  {!p.wrongNumber &&
+                    (confirming === p.phone ? (
+                      <span className="flex items-center gap-1 text-xs">
+                        Mark as wrong?
+                        <button type="button" className="btn-secondary h-7 px-2 text-xs" disabled={pending !== null} onClick={() => mark(p.phone)}>
+                          {pending === p.phone ? 'Saving…' : 'Yes'}
+                        </button>
+                        <button type="button" className="h-7 px-2 text-xs text-muted-foreground hover:underline" onClick={() => setConfirming(null)}>
+                          No
+                        </button>
+                      </span>
+                    ) : (
+                      <button type="button" className="text-xs text-primary hover:underline" onClick={() => setConfirming(p.phone)}>
+                        Wrong number
+                      </button>
+                    ))}
+                </div>
+              </li>
+            );
+          })}
+        </ul>
+      )}
+      {note && (
+        <p role={note.tone === 'error' ? 'alert' : 'status'} className={`text-xs ${note.tone === 'error' ? 'text-red-700 dark:text-red-300' : 'text-green-800 dark:text-green-200'}`}>
+          {note.text}
+        </p>
+      )}
+    </Panel>
   );
 }
 
@@ -333,19 +427,26 @@ function SkipTracePanel({ propertyId }: { propertyId: string }) {
 }
 
 function LocationTab({ record }: { record: LandRecord }) {
+  const facts = usePropertyFactsQuery(record.id);
+  const f = facts.data;
+  const loading = facts.isPending ? 'Loading…' : NOT_RECORDED;
+  const street = f?.propertyAddress || '';
   return (
-    <Panel title="Location">
+    <Panel title="Property location">
       <Facts
         rows={[
+          ['Property address', f ? fullPropertyAddress({ street, city: f.propertyCity, state: record.state, zip: f.propertyZip || record.zip }) || NOT_RECORDED : loading],
+          ['Street', f ? street || 'Not recorded (most land has no street address)' : loading],
+          ['City', f?.propertyCity || loading],
           ['State', record.state],
           ['County', record.county],
-          ['ZIP', record.zip],
+          ['ZIP', record.zip || NOT_RECORDED],
           ['APN / parcel ID', <span key="apn" className="font-mono text-xs">{record.apn}</span>],
-          ['Street address', 'Not recorded (most land has no street address)'],
-          ['Latitude / longitude', NOT_RECORDED],
-          ['Zoning and land use', NOT_RECORDED],
+          ['Latitude / longitude', f && f.latitude !== null && f.longitude !== null ? `${f.latitude.toFixed(6)}, ${f.longitude.toFixed(6)}` : loading],
+          ['Zoning and land use', f && (f.zoning || f.landUse) ? [f.zoning, f.landUse].filter(Boolean).join(' · ') : loading],
         ]}
       />
+      <p className="text-xs text-muted-foreground">This is where the land is. The owner's mailing address is on the Ownership tab.</p>
     </Panel>
   );
 }

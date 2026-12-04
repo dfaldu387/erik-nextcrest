@@ -1,6 +1,6 @@
 import { ChevronsLeft, ChevronsRight, Hexagon } from 'lucide-react';
 import { NavLink } from 'react-router-dom';
-import { navigation } from '@/constants/navigation';
+import { navigationSections } from '@/constants/navigation';
 import { isNavVisible, usePermissions } from '@/lib/permissions';
 
 interface SidebarProps {
@@ -13,7 +13,11 @@ interface SidebarProps {
 export function Sidebar({ collapsed, mobileOpen, onToggleCollapsed, onNavigate }: SidebarProps) {
   const { loading, canAccess } = usePermissions();
   // Menu items are hidden until the role has loaded, then only the areas the role may open are listed.
-  const items = loading ? [] : navigation.filter((item) => isNavVisible(item.to, canAccess));
+  const sections = loading
+    ? []
+    : navigationSections
+        .map((section) => ({ ...section, items: section.items.filter((item) => isNavVisible(item.to, canAccess)) }))
+        .filter((section) => section.items.length > 0);
   return (
     <>
       {mobileOpen && (
@@ -41,7 +45,15 @@ export function Sidebar({ collapsed, mobileOpen, onToggleCollapsed, onNavigate }
         </div>
 
         <nav className="flex-1 space-y-1 overflow-y-auto p-3">
-          {items.map((item) => (
+          {sections.map((section) => (
+            <div key={section.title ?? 'top'} className="space-y-1">
+              {section.title && (
+                <div className={`px-3 pb-1 pt-4 text-[11px] font-semibold uppercase tracking-wide text-muted-foreground/80 ${collapsed ? 'lg:hidden' : ''}`}>
+                  {section.title}
+                </div>
+              )}
+              {section.title && collapsed && <div className="mx-2 my-2 hidden border-t border-border lg:block" aria-hidden="true" />}
+              {section.items.map((item) => (
             <NavLink
               key={item.to}
               to={item.to}
@@ -60,6 +72,8 @@ export function Sidebar({ collapsed, mobileOpen, onToggleCollapsed, onNavigate }
               <item.icon size={18} className="shrink-0" aria-hidden="true" />
               <span className={collapsed ? 'lg:sr-only' : ''}>{item.label}</span>
             </NavLink>
+              ))}
+            </div>
           ))}
         </nav>
 

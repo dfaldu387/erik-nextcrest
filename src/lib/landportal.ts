@@ -101,7 +101,14 @@ function reportUsage(endpoint: string, meta: LandPortalMeta | undefined) {
 // A timeout is never retried for a POST: the first request may still have been processed.
 async function call<T>(
   endpoint: string,
-  init: { method?: 'GET' | 'POST'; query?: Record<string, string | number | undefined>; body?: unknown } = {},
+  init: {
+    method?: 'GET' | 'POST';
+    query?: Record<string, string | number | undefined>;
+    body?: unknown;
+    // Sent as the Idempotency-Key header. Land Portal binds it to this exact request, so a retry of the same POST is never
+    // charged twice; with a key a POST may therefore be retried after a timeout or a 503.
+    idempotencyKey?: string;
+  } = {},
 ): Promise<LandPortalResult<T>> {
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(init.query ?? {})) {
@@ -121,6 +128,7 @@ async function call<T>(
     try {
       const headers: Record<string, string> = await authHeaders();
       if (init.body !== undefined) headers['Content-Type'] = 'application/json';
+      if (init.idempotencyKey) headers['Idempotency-Key'] = init.idempotencyKey;
       response = await fetch(`${proxyBase()}${endpoint}${query}`, {
         method,
         headers,
@@ -130,10 +138,11 @@ async function call<T>(
       });
     } catch (error) {
       const timedOut = error instanceof DOMException && error.name === 'AbortError';
-      if (timedOut && method === 'POST') {
+      const safeToRetry = method === 'GET' || !!init.idempotencyKey;
+      if (timedOut && !safeToRetry) {
         throw new LandPortalError('Land Portal did not answer in time. Check the exports list before trying again.', 0, null);
       }
-      if (attempt < MAX_ATTEMPTS && method === 'GET') {
+      if (attempt < MAX_ATTEMPTS && safeToRetry) {
         await sleep(retryDelayMs(null, attempt));
         continue;
       }
@@ -141,7 +150,7 @@ async function call<T>(
     } finally {
       clearTimeout(timer);
     }
-    const retryable = response.status === 429 || (response.status === 503 && method === 'GET');
+    const retryable = response.status === 429 || (response.status === 503 && (method === 'GET' || !!init.idempotencyKey));
     if (!retryable || attempt === MAX_ATTEMPTS) break;
     await sleep(retryDelayMs(response.headers.get('retry-after'), attempt));
   }
@@ -195,6 +204,85 @@ export async function getFilterValues(filter: string, fips?: string) {
   return { ...result, data: { [filter]: shaped } as Record<string, unknown> };
 }
 
+/** The parcel at a map point, as the Search & Buy map shows it. */
+export interface ParcelAtPoint {
+  propertyId: string;
+  apn: string;
+  owner: string;
+  acres: number | null;
+  address: string;
+  city: string;
+  state: string;
+  county: string;
+  zip: string;
+  fips: string;
+  /** [longitude, latitude] of the parcel, when Land Portal knows it. */
+  location: [number, number] | null;
+  /** The parcel's boundary (GeoJSON Polygon or MultiPolygon), for outlining it on the map. */
+  boundary: { type: 'Polygon' | 'MultiPolygon'; coordinates: unknown } | null;
+}
+
+const text = (v: unknown) => (typeof v === 'string' ? v.trim() : typeof v === 'number' ? String(v) : '');
+const firstOf = (p: Record<string, unknown>, keys: string[]) => {
+  for (const k of keys) {
+    const v = text(p[k]);
+    if (v) return v;
+  }
+  return '';
+};
+const num = (v: unknown) => {
+  const n = typeof v === 'number' ? v : Number(text(v));
+  return Number.isFinite(n) ? n : null;
+};
+
+/** Reads a GET /properties/point (or /properties/{id}) Feature into what the map shows. Field names verified live. */
+export function parseParcelFeature(feature: { geometry?: { type?: string; coordinates?: unknown } | null; properties?: Record<string, unknown> }): ParcelAtPoint {
+  const p = feature.properties ?? {};
+  const g = feature.geometry;
+  const lat = num(p.latitude);
+  const lng = num(p.longitude);
+  const acres = num(p.lot_size_acres) ?? num(p.calc_acres);
+  return {
+    propertyId: firstOf(p, ['property_id']),
+    apn: firstOf(p, ['apn', 'parcelnumb']),
+    owner: firstOf(p, ['owner_full_name']),
+    acres: acres !== null && acres > 0 ? acres : null,
+    address: firstOf(p, ['street_address']),
+    city: firstOf(p, ['city']),
+    state: firstOf(p, ['state']),
+    county: firstOf(p, ['county']),
+    zip: firstOf(p, ['zip_code', 'zip']),
+    fips: firstOf(p, ['fips']),
+    location:
+      lat !== null && lng !== null
+        ? [lng, lat]
+        : g?.type === 'Point' && Array.isArray(g.coordinates)
+          ? [Number((g.coordinates as number[])[0]), Number((g.coordinates as number[])[1])]
+          : null,
+    boundary: g && (g.type === 'Polygon' || g.type === 'MultiPolygon') ? { type: g.type, coordinates: g.coordinates } : null,
+  };
+}
+
+/**
+ * GET /properties/point - the parcel containing a map point. Land Portal allows only a few of these a day (about 10 on
+ * this account); after that each one is charged to export tokens. Call it only when the user asks. Returns null when
+ * there is no parcel there (a "not found" is not charged).
+ */
+export async function getParcelAtPoint(latitude: number, longitude: number): Promise<{ parcel: ParcelAtPoint | null; requestsLeft: number | null }> {
+  try {
+    const result = await call<{ geometry?: { type?: string; coordinates?: unknown } | null; properties?: Record<string, unknown> }>('/properties/point', {
+      query: { latitude: latitude.toFixed(6), longitude: longitude.toFixed(6) },
+    });
+    return {
+      parcel: parseParcelFeature(result.data),
+      requestsLeft: typeof result.meta.requests_left === 'number' ? result.meta.requests_left : null,
+    };
+  } catch (error) {
+    if (error instanceof LandPortalError && error.status === 404) return { parcel: null, requestsLeft: null };
+    throw error;
+  }
+}
+
 export interface LandPortalFilterRequest {
   filters: Record<string, unknown>;
   duplicates?: boolean;
@@ -229,7 +317,8 @@ export function toLegacyRow(row: Record<string, unknown>): Record<string, unknow
 // count is the total number of matches, from the first page.
 export async function filterProperties(request: LandPortalFilterRequest) {
   const { fips, list } = splitFilters(request.filters);
-  const body: Record<string, unknown> = { fips, filters: list };
+  // Counties are optional when a drawn area (polygon filter) gives the place; an empty county list is left out.
+  const body: Record<string, unknown> = fips.length > 0 ? { fips, filters: list } : { filters: list };
   if (request.duplicates !== undefined) body.duplicates = request.duplicates;
   if (request.empty_mailing_addresses !== undefined) body.empty_mailing_addresses = request.empty_mailing_addresses;
 
@@ -376,11 +465,14 @@ export function propertyIdsAsIntegers(ids: Array<string | number>): number[] {
 }
 
 // POST /exports. The row balance is charged when the task is created (meta.rows_left is what remains).
-export async function createExport(_fips: Array<string | number>, propertyid: Array<string | number>) {
+// idempotencyKey: the same key for the same selection (the hash of its sorted property IDs), so a retried or repeated
+// submission of that selection is not charged again.
+export async function createExport(_fips: Array<string | number>, propertyid: Array<string | number>, idempotencyKey?: string) {
   const result = await call<ExportTaskData>('/exports', {
     method: 'POST',
     // V2 takes property IDs as whole numbers. Values that are not whole numbers are rejected here, before the request.
     body: { export_type: 'property_csv', property_ids: propertyIdsAsIntegers(propertyid) },
+    idempotencyKey: idempotencyKey ? idempotencyKey.slice(0, 255) : undefined,
   });
   return {
     ...result,

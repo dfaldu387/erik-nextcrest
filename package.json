@@ -12,18 +12,21 @@
     "webhook": "node server/webhook/server.ts",
     "sync:landportal-orders": "node --env-file=.env server/sync/landportal-orders.ts",
     "sync:landportal-skip-traces": "node --env-file=.env server/sync/landportal-skip-traces.ts",
-    "test:db": "node tests/db/merge_check.mjs && node tests/db/sc_check.mjs && node tests/db/discard_check.mjs && node tests/db/zip_check.mjs && node tests/db/sync_check.mjs && node tests/db/followup_check.mjs && node tests/db/history_check.mjs && node tests/db/platform_check.mjs && node tests/db/dashboard_check.mjs && node tests/db/audit_check.mjs && node tests/db/skiptrace_orders_check.mjs && node tests/db/skiptrace_import_check.mjs && node tests/db/lead_and_uploads_check.mjs && node tests/db/skiptrace_sync_check.mjs && node tests/db/hardening_check.mjs && node tests/db/import_existing_check.mjs"
+    "test:db": "node tests/db/merge_check.mjs && node tests/db/sc_check.mjs && node tests/db/discard_check.mjs && node tests/db/zip_check.mjs && node tests/db/sync_check.mjs && node tests/db/followup_check.mjs && node tests/db/history_check.mjs && node tests/db/platform_check.mjs && node tests/db/dashboard_check.mjs && node tests/db/audit_check.mjs && node tests/db/skiptrace_orders_check.mjs && node tests/db/skiptrace_import_check.mjs && node tests/db/lead_and_uploads_check.mjs && node tests/db/skiptrace_sync_check.mjs && node tests/db/hardening_check.mjs && node tests/db/import_existing_check.mjs && node tests/db/export_check.mjs && node tests/db/import_conflict_check.mjs && node tests/db/reskip_refresh_check.mjs && node tests/db/campaign_performance_check.mjs && node tests/db/import_skiptrace_check.mjs"
   },
   "dependencies": {
     "@hookform/resolvers": "^7.0.7",
     "@supabase/supabase-js": "^2.119.2",
     "@tanstack/react-query": "^5.108.1",
     "lucide-react": "^1.77.0",
+    "maplibre-gl": "6.19.0",
     "react": "^19.3.1",
     "react-dom": "^19.3.1",
     "react-hook-form": "^7.92.0",
     "react-router-dom": "^7.18.6",
     "recharts": "^3.11.0",
+    "topojson-client": "^3.1.0",
+    "us-atlas": "^3.0.1",
     "zod": "^4.6.7"
   },
   "devDependencies": {
@@ -31,6 +34,7 @@
     "@types/node": "^24.19.2",
     "@types/react": "^19.3.0",
     "@types/react-dom": "^19.3.0",
+    "@types/topojson-client": "^3.1.5",
     "@vitejs/plugin-react": "^6.1.2",
     "autoprefixer": "^10.7.0",
     "class-variance-authority": "^0.7.1",

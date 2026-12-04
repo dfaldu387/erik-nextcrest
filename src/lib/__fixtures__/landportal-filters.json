@@ -1,0 +1,1666 @@
+[
+    {
+        "group":  "Location",
+        "key":  "polygon",
+        "label":  "Polygon",
+        "type":  "polygon",
+        "operators":  [
+                          "polygon"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "operator":  "polygon",
+                        "value":  "-88.989503877 36.397960403,-89.186460381 36.12716615,-88.554404799 36.011794046,-88.355650993 36.379502909,-88.989503877 36.397960403"
+                    }
+    },
+    {
+        "group":  "Location",
+        "key":  "bbox",
+        "label":  "Bounding Box",
+        "type":  "bbox",
+        "operators":  [
+                          "bbox"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "operator":  "bbox",
+                        "value":  "-88.989503877 36.397960403,-88.355650993 36.011794046"
+                    }
+    },
+    {
+        "group":  "Location",
+        "key":  "vacant",
+        "label":  "Vacant Lots",
+        "type":  "boolean",
+        "operators":  [
+                          "boolean"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "operator":  "boolean",
+                        "value":  true
+                    }
+    },
+    {
+        "group":  "Location",
+        "key":  "vacantflag",
+        "label":  "Vacant Structures",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "values_source":  "dictionary",
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "V"
+                    }
+    },
+    {
+        "group":  "Location",
+        "key":  "fips",
+        "label":  "FIPS",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "values_source":  "dictionary",
+        "multiple":  true,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  [
+                                      "VALUE_1",
+                                      "VALUE_2"
+                                  ]
+                    }
+    },
+    {
+        "group":  "Location",
+        "key":  "situscity",
+        "label":  "City",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "values_source":  "county",
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Location",
+        "key":  "situszip5",
+        "label":  "ZIP Code",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "values_source":  "county",
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Location",
+        "key":  "situsfullstreetaddress",
+        "label":  "Street Address",
+        "type":  "text",
+        "operators":  [
+                          "condition"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Location",
+        "key":  "situsdirectionleft",
+        "label":  "Direction Left",
+        "type":  "select",
+        "operators":  [
+                          "condition"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Location",
+        "key":  "situsdirectionright",
+        "label":  "Direction Right",
+        "type":  "select",
+        "operators":  [
+                          "condition"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Location",
+        "key":  "situsstreet",
+        "label":  "Street",
+        "type":  "text",
+        "operators":  [
+                          "condition"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Location",
+        "key":  "situshousenbr",
+        "label":  "Street Number",
+        "type":  "text",
+        "operators":  [
+                          "condition"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Location",
+        "key":  "situsunittype",
+        "label":  "Unit Type",
+        "type":  "text",
+        "operators":  [
+                          "condition"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Location",
+        "key":  "situsunitnbr",
+        "label":  "Unit Number",
+        "type":  "text",
+        "operators":  [
+                          "condition"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Location",
+        "key":  "apn",
+        "label":  "APN",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Location",
+        "key":  "taxratecodearea",
+        "label":  "Tax Area",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "values_source":  "county",
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Location",
+        "key":  "situscensustract",
+        "label":  "Census Tract",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "values_source":  "county",
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Location",
+        "key":  "flfemafloodzone",
+        "label":  "Flood Zone",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "values_source":  "dictionary",
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Location",
+        "key":  "subdivisionname",
+        "label":  "Subdivision",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "values_source":  "county",
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Location",
+        "key":  "municipality",
+        "label":  "Municipality",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "values_source":  "county",
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Location",
+        "key":  "schooldistrictname",
+        "label":  "School District",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "values_source":  "county",
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Location",
+        "key":  "situscarriercode",
+        "label":  "Carrier Code",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "values_source":  "county",
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Location",
+        "key":  "situscensusblock",
+        "label":  "Census Block",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "values_source":  "county",
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Location",
+        "key":  "lotcode",
+        "label":  "Lot",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "values_source":  "dictionary",
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Location",
+        "key":  "city_limits",
+        "label":  "City Limits",
+        "type":  "boolean",
+        "operators":  [
+                          "boolean"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "operator":  "boolean",
+                        "value":  true
+                    }
+    },
+    {
+        "group":  "Location",
+        "key":  "wf_near_water_types",
+        "label":  "Water Feature",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "values_source":  "dictionary",
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  [
+                                      "VALUE_1",
+                                      "VALUE_2"
+                                  ]
+                    }
+    },
+    {
+        "group":  "Location",
+        "key":  "land_locked",
+        "label":  "Land Locked",
+        "type":  "boolean",
+        "operators":  [
+                          "boolean"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "operator":  "boolean",
+                        "value":  true
+                    }
+    },
+    {
+        "group":  "Location",
+        "key":  "road_frontage",
+        "label":  "Road Frontage",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is_between",
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "max":  10,
+                                      "min":  5
+                                  }
+                    }
+    },
+    {
+        "group":  "Location",
+        "key":  "wetlands_cover_percentage",
+        "label":  "Wetlands Coverage (%)",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is_between",
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "max":  10,
+                                      "min":  5
+                                  }
+                    }
+    },
+    {
+        "group":  "Location",
+        "key":  "fema_cover_percentage",
+        "label":  "FEMA Coverage (%)",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is_between",
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "max":  10,
+                                      "min":  5
+                                  }
+                    }
+    },
+    {
+        "group":  "Characteristics",
+        "key":  "landusecode",
+        "label":  "Land Use",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "values_source":  "dictionary",
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Characteristics",
+        "key":  "zoning",
+        "label":  "Zoning Code",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "values_source":  "county",
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Characteristics",
+        "key":  "siteinfluencecode",
+        "label":  "Site Influence",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "values_source":  "dictionary",
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Characteristics",
+        "key":  "yearbuilt",
+        "label":  "Year Built",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is_between",
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "max":  10,
+                                      "min":  5
+                                  }
+                    }
+    },
+    {
+        "group":  "Characteristics",
+        "key":  "buildingarea",
+        "label":  "Building Sqft",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is_between",
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "max":  10,
+                                      "min":  5
+                                  }
+                    }
+    },
+    {
+        "group":  "Characteristics",
+        "key":  "sumlivingareasqft",
+        "label":  "Living Area (sqft)",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is_between",
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "max":  10,
+                                      "min":  5
+                                  }
+                    }
+    },
+    {
+        "group":  "Characteristics",
+        "key":  "bedrooms",
+        "label":  "Bedrooms",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is_between",
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "max":  10,
+                                      "min":  5
+                                  }
+                    }
+    },
+    {
+        "group":  "Characteristics",
+        "key":  "bathtotalcalc",
+        "label":  "Bathrooms",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is_between",
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "max":  10,
+                                      "min":  5
+                                  }
+                    }
+    },
+    {
+        "group":  "Characteristics",
+        "key":  "totalrooms",
+        "label":  "Total Rooms",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is_between",
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "max":  10,
+                                      "min":  5
+                                  }
+                    }
+    },
+    {
+        "group":  "Characteristics",
+        "key":  "lotsizesqft",
+        "label":  "Lot Area (sqft)",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is_between",
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "max":  10,
+                                      "min":  5
+                                  }
+                    }
+    },
+    {
+        "group":  "Characteristics",
+        "key":  "lotsizeacres",
+        "label":  "Lot Area (acres)",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is_between",
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "max":  10,
+                                      "min":  5
+                                  }
+                    }
+    },
+    {
+        "group":  "Characteristics",
+        "key":  "calc_acres",
+        "label":  "Lot Area Calc (acres)",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is_between",
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "max":  10,
+                                      "min":  5
+                                  }
+                    }
+    },
+    {
+        "group":  "Characteristics",
+        "key":  "storiesnbrcode",
+        "label":  "Stories",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "values_source":  "dictionary",
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Characteristics",
+        "key":  "poolcode",
+        "label":  "Pool",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "values_source":  "dictionary",
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Characteristics",
+        "key":  "basementcode",
+        "label":  "Basement",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "values_source":  "dictionary",
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Characteristics",
+        "key":  "garageparkingnbr",
+        "label":  "Garage Spaces",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is_between",
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "max":  10,
+                                      "min":  5
+                                  }
+                    }
+    },
+    {
+        "group":  "Characteristics",
+        "key":  "sumresidentialunits",
+        "label":  "Residential Units",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is_between",
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "max":  10,
+                                      "min":  5
+                                  }
+                    }
+    },
+    {
+        "group":  "Characteristics",
+        "key":  "buildingqualitycode",
+        "label":  "Building Quality",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "values_source":  "dictionary",
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Characteristics",
+        "key":  "buildingconditioncode",
+        "label":  "Building Condition",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "values_source":  "dictionary",
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Characteristics",
+        "key":  "buildability_total_perc",
+        "label":  "Buildability Total (%)",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is_between",
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "max":  10,
+                                      "min":  5
+                                  }
+                    }
+    },
+    {
+        "group":  "Characteristics",
+        "key":  "buildability_area",
+        "label":  "Buildability Area (acres)",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is_between",
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "max":  10,
+                                      "min":  5
+                                  }
+                    }
+    },
+    {
+        "group":  "Characteristics",
+        "key":  "percentage_of_land_with_flat_slope_0_05",
+        "label":  "Slope Under 0.5% (%)",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "min":  50
+                                  }
+                    }
+    },
+    {
+        "group":  "Characteristics",
+        "key":  "sum_up_to_5",
+        "label":  "Slope Under 5% (%)",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "min":  50
+                                  }
+                    }
+    },
+    {
+        "group":  "Characteristics",
+        "key":  "sum_up_to_10",
+        "label":  "Slope Under 10% (%)",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "min":  50
+                                  }
+                    }
+    },
+    {
+        "group":  "Characteristics",
+        "key":  "sum_up_to_15",
+        "label":  "Slope Under 15% (%)",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "min":  50
+                                  }
+                    }
+    },
+    {
+        "group":  "Owner",
+        "key":  "ownername1full",
+        "label":  "Owner 1 Full Name",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Owner",
+        "key":  "ownername2full",
+        "label":  "Owner 2 Full Name",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Owner",
+        "key":  "owner1lastname",
+        "label":  "Owner 1 Last Name",
+        "type":  "text",
+        "operators":  [
+                          "condition"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Owner",
+        "key":  "owner1firstname",
+        "label":  "Owner 1 First Name",
+        "type":  "text",
+        "operators":  [
+                          "condition"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Owner",
+        "key":  "otherpropertiesowned",
+        "label":  "Owner\u0027s Property Count",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is_between",
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "max":  10,
+                                      "min":  5
+                                  }
+                    }
+    },
+    {
+        "group":  "Owner",
+        "key":  "out_of_county",
+        "label":  "Out of County Owner",
+        "type":  "boolean",
+        "operators":  [
+                          "boolean"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "operator":  "boolean",
+                        "value":  true
+                    }
+    },
+    {
+        "group":  "Owner",
+        "key":  "out_of_state",
+        "label":  "Out of State Owner",
+        "type":  "boolean",
+        "operators":  [
+                          "boolean"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "operator":  "boolean",
+                        "value":  true
+                    }
+    },
+    {
+        "group":  "Owner",
+        "key":  "owneroccupied",
+        "label":  "Owner Occupied",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "values_source":  "dictionary",
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Owner",
+        "key":  "corporate_owned",
+        "label":  "Corporate Owned",
+        "type":  "boolean",
+        "operators":  [
+                          "boolean"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "operator":  "boolean",
+                        "value":  true
+                    }
+    },
+    {
+        "group":  "Owner",
+        "key":  "do_not_mail",
+        "label":  "Do Not Mail",
+        "type":  "boolean",
+        "operators":  [
+                          "boolean"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "operator":  "boolean",
+                        "value":  true
+                    }
+    },
+    {
+        "group":  "Owner",
+        "key":  "mailingstate",
+        "label":  "Mailing State",
+        "type":  "text",
+        "operators":  [
+                          "condition"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Owner",
+        "key":  "mailingcountyname",
+        "label":  "Mailing County",
+        "type":  "text",
+        "operators":  [
+                          "condition"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Owner",
+        "key":  "mailinghousenbr",
+        "label":  "Mailing Street Number",
+        "type":  "equals",
+        "operators":  [
+                          "equals"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "operator":  "equals",
+                        "value":  "sample"
+                    }
+    },
+    {
+        "group":  "Owner",
+        "key":  "mailingdirectionleft",
+        "label":  "Mailing Pre Direction",
+        "type":  "select",
+        "operators":  [
+                          "condition"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Owner",
+        "key":  "mailingdirectionright",
+        "label":  "Mailing Post Direction",
+        "type":  "select",
+        "operators":  [
+                          "condition"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Owner",
+        "key":  "mailingstreet",
+        "label":  "Mailing Street",
+        "type":  "text",
+        "operators":  [
+                          "condition"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Owner",
+        "key":  "mailingunitnbr",
+        "label":  "Mailing Unit Number",
+        "type":  "text",
+        "operators":  [
+                          "condition"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Owner",
+        "key":  "mailingcity",
+        "label":  "Mailing City",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "values_source":  "county",
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Owner",
+        "key":  "mailingzip5",
+        "label":  "Mailing ZIP",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "values_source":  "county",
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Sale Information",
+        "key":  "currentsalesprice",
+        "label":  "Sale Price",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is_between",
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "max":  10,
+                                      "min":  5
+                                  }
+                    }
+    },
+    {
+        "group":  "Sale Information",
+        "key":  "currentsalespricecode",
+        "label":  "Sale Price Type",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "values_source":  "dictionary",
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Sale Information",
+        "key":  "currentsalerecordingdate",
+        "label":  "Last Sale Date",
+        "type":  "date",
+        "operators":  [
+                          "date"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is_between",
+                        "include_nulls":  false,
+                        "operator":  "date",
+                        "value":  {
+                                      "max":  "2024-12-31",
+                                      "min":  "2024-01-01"
+                                  }
+                    }
+    },
+    {
+        "group":  "Sale Information",
+        "key":  "currentsaleseller1fullname",
+        "label":  "Seller Name",
+        "type":  "text",
+        "operators":  [
+                          "condition"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Sale Information",
+        "key":  "currentsaledocumenttype",
+        "label":  "Transaction Deed Type",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "values_source":  "dictionary",
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Open Lien Information",
+        "key":  "concurrentmtg1loanamt",
+        "label":  "Mortgage Amount",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is_between",
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "max":  10,
+                                      "min":  5
+                                  }
+                    }
+    },
+    {
+        "group":  "Open Lien Information",
+        "key":  "concurrentmtg1recordingdate",
+        "label":  "Mortgage Recording Date",
+        "type":  "date",
+        "operators":  [
+                          "date"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is_between",
+                        "include_nulls":  false,
+                        "operator":  "date",
+                        "value":  {
+                                      "max":  "2024-12-31",
+                                      "min":  "2024-01-01"
+                                  }
+                    }
+    },
+    {
+        "group":  "Open Lien Information",
+        "key":  "concurrentmtg1typefinancing",
+        "label":  "Financing Type",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "values_source":  "dictionary",
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Open Lien Information",
+        "key":  "concurrentmtg1loantype",
+        "label":  "Mortgage Type",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "values_source":  "dictionary",
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "Open Lien Information",
+        "key":  "concurrentmtg1interestrate",
+        "label":  "Interest Rate",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is_between",
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "max":  10,
+                                      "min":  5
+                                  }
+                    }
+    },
+    {
+        "group":  "Assessor Information",
+        "key":  "assdtotalvalue",
+        "label":  "Assessed Total Value",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is_between",
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "max":  10,
+                                      "min":  5
+                                  }
+                    }
+    },
+    {
+        "group":  "Assessor Information",
+        "key":  "assdlandvalue",
+        "label":  "Assessed Land Value",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is_between",
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "max":  10,
+                                      "min":  5
+                                  }
+                    }
+    },
+    {
+        "group":  "Assessor Information",
+        "key":  "assdimprovementvalue",
+        "label":  "Assessed Improvement Value",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is_between",
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "max":  10,
+                                      "min":  5
+                                  }
+                    }
+    },
+    {
+        "group":  "Assessor Information",
+        "key":  "markettotalvalue",
+        "label":  "Market Total Value",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is_between",
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "max":  10,
+                                      "min":  5
+                                  }
+                    }
+    },
+    {
+        "group":  "Assessor Information",
+        "key":  "marketvalueland",
+        "label":  "Market Land Value",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is_between",
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "max":  10,
+                                      "min":  5
+                                  }
+                    }
+    },
+    {
+        "group":  "Assessor Information",
+        "key":  "marketvalueimprovement",
+        "label":  "Market Improvement Value",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is_between",
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "max":  10,
+                                      "min":  5
+                                  }
+                    }
+    },
+    {
+        "group":  "Assessor Information",
+        "key":  "taxdeliquentyear",
+        "label":  "Delinquent Year",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is_between",
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "max":  10,
+                                      "min":  5
+                                  }
+                    }
+    },
+    {
+        "group":  "Assessor Information",
+        "key":  "taxdeliquent",
+        "label":  "Delinquent",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "values_source":  "dictionary",
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  "VALUE"
+                    }
+    },
+    {
+        "group":  "MLS",
+        "key":  "mls_for_sale",
+        "label":  "MLS For Sale",
+        "type":  "mls_condition",
+        "operators":  [
+                          "mls_condition"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "days":  30,
+                        "operator":  "mls_condition",
+                        "value":  "active"
+                    }
+    },
+    {
+        "group":  "MLS",
+        "key":  "mls_sold",
+        "label":  "MLS Sold",
+        "type":  "mls_condition",
+        "operators":  [
+                          "mls_condition"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "days":  30,
+                        "operator":  "mls_condition",
+                        "value":  "sold"
+                    }
+    },
+    {
+        "group":  "MLS",
+        "key":  "mls_propertytype",
+        "label":  "MLS Property Type",
+        "type":  "condition",
+        "operators":  [
+                          "condition"
+                      ],
+        "values_source":  "dictionary",
+        "multiple":  true,
+        "example":  {
+                        "comparison":  "is",
+                        "operator":  "condition",
+                        "value":  [
+                                      "VALUE_1",
+                                      "VALUE_2"
+                                  ]
+                    }
+    },
+    {
+        "group":  "MLS",
+        "key":  "mls_price",
+        "label":  "MLS Price",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is_between",
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "max":  10,
+                                      "min":  5
+                                  }
+                    }
+    },
+    {
+        "group":  "MLS",
+        "key":  "mls_priceperacre",
+        "label":  "MLS Price Per Acre",
+        "type":  "range",
+        "operators":  [
+                          "range"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "comparison":  "is_between",
+                        "include_nulls":  false,
+                        "operator":  "range",
+                        "value":  {
+                                      "max":  10,
+                                      "min":  5
+                                  }
+                    }
+    },
+    {
+        "group":  "MLS",
+        "key":  "active_listing_toggle",
+        "label":  "Active Listing Toggle",
+        "type":  "active_listing_toggle",
+        "operators":  [
+                          "active_listing_toggle"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "operator":  "active_listing_toggle",
+                        "value":  "exclude"
+                    }
+    },
+    {
+        "group":  "MLS",
+        "key":  "listing_sold_toggle",
+        "label":  "Listing Sold Toggle",
+        "type":  "listing_sold_toggle",
+        "operators":  [
+                          "listing_sold_toggle"
+                      ],
+        "multiple":  false,
+        "example":  {
+                        "days":  365,
+                        "operator":  "listing_sold_toggle",
+                        "value":  "include"
+                    }
+    },
+    {
+        "group":  "Owner",
+        "key":  "words_in_name",
+        "label":  "Words In Name",
+        "type":  "condition",
+        "operators":  [
+                          "words_in_name"
+                      ],
+        "multiple":  true,
+        "example":  {
+                        "condition":  "include",
+                        "operator":  "words_in_name",
+                        "value":  [
+                                      "LLC",
+                                      "TRUST"
+                                  ]
+                    }
+    }
+]

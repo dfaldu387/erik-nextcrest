@@ -9,11 +9,12 @@ import { InboxFilterDialog } from '@/components/inbox/InboxFilterDialog';
 import { type Column, DataTable, type SortState } from '@/components/ui/DataTable';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { EmptyState, ErrorState } from '@/components/ui/States';
-import { useInboxCountsQuery, useInboxFilterOptionsQuery, useInboxQuery } from '@/hooks/useNextCrestData';
+import { useInboxCountsQuery, useInboxFilterOptionsQuery, useInboxQuery, usePropertyFilterOptionsQuery } from '@/hooks/useNextCrestData';
 import { downloadCsv, toCsv } from '@/lib/csv';
 import { formatCount, formatDate, formatTime } from '@/lib/format';
 import { useAccountScope } from '@/lib/accountScope';
-import { EMPTY_INBOX_FILTERS, countActiveFilters, type InboxFilters } from '@/lib/inboxFilters';
+import { EMPTY_INBOX_FILTERS, accountName, countActiveFilters, fullPropertyAddress, type InboxFilters } from '@/lib/inboxFilters';
+import { AccountBadge } from '@/components/inbox/AccountBadge';
 import {
   exportInbox,
   INBOX_FOLDER_OPTIONS,
@@ -22,7 +23,10 @@ import {
   type InboxSortKey,
 } from '@/services/nextcrestData';
 
-const EXPORT_COLUMNS: { key: string; label: string; value: (r: InboxRecord) => string }[] = [
+type AccountList = { id: string; label: string }[];
+
+const exportColumns = (accounts: AccountList): { key: string; label: string; value: (r: InboxRecord) => string }[] => [
+  { key: 'account', label: 'SmarterContact account', value: (r) => accountName(r.accountId, accounts) },
   { key: 'name', label: 'Name', value: (r) => r.name },
   { key: 'phone', label: 'Phone', value: (r) => formatPhone(r.phone) },
   { key: 'email', label: 'Email', value: (r) => r.email ?? '' },
@@ -32,6 +36,10 @@ const EXPORT_COLUMNS: { key: string; label: string; value: (r: InboxRecord) => s
   { key: 'labels', label: 'Labels', value: (r) => r.labels.join('; ') },
   { key: 'folders', label: 'Folders', value: (r) => r.folders.join('; ') },
   { key: 'property', label: 'Property matched', value: (r) => (r.propertyId ? 'Yes' : 'No') },
+  { key: 'propertyAddress', label: 'Property address', value: (r) => r.propertyAddress },
+  { key: 'propertyCity', label: 'Property city', value: (r) => r.propertyCity },
+  { key: 'propertyState', label: 'Property state', value: (r) => r.propertyState },
+  { key: 'propertyZip', label: 'Property ZIP', value: (r) => r.propertyZip },
 ];
 
 // Waits for typing to pause so each keystroke does not send a database request.
@@ -63,8 +71,16 @@ const COLUMN_FOR_SORT: Record<InboxSortKey, string> = {
 };
 
 // Summaries of the applied filters, one chip per group, each with its own remove action.
-function filterChips(filters: InboxFilters): { key: keyof InboxFilters | 'response'; label: string }[] {
-  const chips: { key: keyof InboxFilters | 'response'; label: string }[] = [];
+function filterChips(filters: InboxFilters, accounts: AccountList): { key: keyof InboxFilters | 'response' | 'property'; label: string }[] {
+  const chips: { key: keyof InboxFilters | 'response' | 'property'; label: string }[] = [];
+  if (filters.accountIds.length) {
+    chips.push({ key: 'accountIds', label: `Account: ${filters.accountIds.map((id) => accountName(id, accounts)).join(', ')}` });
+  }
+  if (filters.states.length) chips.push({ key: 'states', label: `Property state: ${filters.states.join(', ')}` });
+  if (filters.propertyMatch !== 'any' || filters.minProperties > 0) {
+    const match = filters.propertyMatch === 'matched' ? 'Matched' : filters.propertyMatch === 'unmatched' ? 'Not matched' : 'Any';
+    chips.push({ key: 'property', label: `Property: ${match}${filters.minProperties > 0 ? `, at least ${filters.minProperties}` : ''}` });
+  }
   if (filters.includeLabels.length) {
     chips.push({ key: 'includeLabels', label: `Include (${filters.includeMode}): ${filters.includeLabels.join(', ')}` });
   }
@@ -72,7 +88,7 @@ function filterChips(filters: InboxFilters): { key: keyof InboxFilters | 'respon
     chips.push({ key: 'excludeLabels', label: `Exclude (${filters.excludeMode}): ${filters.excludeLabels.join(', ')}` });
   }
   if (filters.responseFrom || filters.responseTo) {
-    chips.push({ key: 'response', label: `Response: ${filters.responseFrom || '…'} to ${filters.responseTo || '…'}` });
+    chips.push({ key: 'response', label: `Last message: ${filters.responseFrom || '…'} to ${filters.responseTo || '…'}` });
   }
   if (filters.areaCodes.length) chips.push({ key: 'areaCodes', label: `Area code: ${filters.areaCodes.join(', ')}` });
   return chips;
@@ -100,7 +116,12 @@ export function Inbox() {
   const [exportOpen, setExportOpen] = useState(false);
   const debouncedSearch = useDebouncedValue(search, 300);
 
-  const { accountId } = useAccountScope();
+  const { accountId, accounts } = useAccountScope();
+  const EXPORT_COLUMNS = useMemo(() => exportColumns(accounts), [accounts]);
+  const propertyOptions = usePropertyFilterOptionsQuery();
+  const stateOptions = useMemo(() => [...new Set((propertyOptions.data?.places ?? []).map((p) => p.state))].sort(), [propertyOptions.data]);
+  // Show the account on each row when the user can see more than one account and has not narrowed to one in the header.
+  const showAccount = accounts.length > 1 || (!accountId && accounts.length === 0);
   const counts = useInboxCountsQuery(accountId);
   const options = useInboxFilterOptionsQuery();
   const queryClient = useQueryClient();
@@ -119,7 +140,7 @@ export function Inbox() {
   const total = data?.total ?? 0;
   const rows = useMemo(() => data?.rows ?? [], [data]);
   const activeCount = countActiveFilters(filters);
-  const chips = filterChips(filters);
+  const chips = filterChips(filters, accounts);
 
   // Changing what is listed starts again at page 1. Selections only last while the folder is the same.
   const changeFolder = (next: InboxFolderKey) => {
@@ -149,9 +170,12 @@ export function Inbox() {
     });
   };
 
-  const removeChip = (key: keyof InboxFilters | 'response') => {
+  const removeChip = (key: keyof InboxFilters | 'response' | 'property') => {
     setFilters((prev) => {
       if (key === 'response') return { ...prev, responseFrom: '', responseTo: '' };
+      if (key === 'property') return { ...prev, propertyMatch: 'any', minProperties: 0 };
+      if (key === 'states') return { ...prev, states: [] };
+      if (key === 'accountIds') return { ...prev, accountIds: [] };
       if (key === 'includeLabels') return { ...prev, includeLabels: [] };
       if (key === 'excludeLabels') return { ...prev, excludeLabels: [] };
       if (key === 'areaCodes') return { ...prev, areaCodes: [] };
@@ -177,7 +201,7 @@ export function Inbox() {
       const records =
         selected.size > 0
           ? [...selected.values()]
-          : await exportInbox({ folder, search: debouncedSearch, filters, sortKey, sortDir });
+          : await exportInbox({ folder, search: debouncedSearch, filters, sortKey, sortDir, accountId });
       const chosen = columns.map((key) => EXPORT_COLUMNS.find((c) => c.key === key)).filter((c): c is (typeof EXPORT_COLUMNS)[number] => !!c);
       const body = records.map((r) => chosen.map((c) => c.value(r)));
       const stamp = new Date().toISOString().slice(0, 10);
@@ -197,7 +221,10 @@ export function Inbox() {
       sortValue: (r) => r.name,
       cell: (r) => (
         <div>
-          <div className="font-medium">{r.name || r.ownerName || 'No name'}</div>
+          <div className="flex items-center gap-1.5">
+            <span className="font-medium">{r.name || r.ownerName || 'No name'}</span>
+            {showAccount && <AccountBadge name={accountName(r.accountId, accounts)} />}
+          </div>
           <div className="text-xs tabular-nums text-muted-foreground">{formatPhone(r.phone)}</div>
         </div>
       ),
@@ -246,7 +273,12 @@ export function Inbox() {
       header: 'Property',
       cell: (r) =>
         r.propertyId ? (
-          <span className="flex flex-col gap-0.5">
+          <span className="flex max-w-[16rem] flex-col gap-0.5">
+            <span className="text-xs" title="Property address (not the owner's mailing address)">
+              {fullPropertyAddress({ street: r.propertyAddress, city: r.propertyCity, state: r.propertyState, zip: r.propertyZip }) || (
+                <span className="text-muted-foreground">No property address on file</span>
+              )}
+            </span>
             <Link to={`/properties/${r.propertyId}`} className="text-primary hover:underline" onClick={(e) => e.stopPropagation()}>
               Open property
             </Link>
@@ -437,6 +469,8 @@ export function Inbox() {
           value={filters}
           labelOptions={options.data?.labels ?? []}
           areaCodeOptions={options.data?.areaCodes ?? []}
+          stateOptions={stateOptions}
+          accountOptions={accountId ? [] : accounts}
           onClose={() => setFilterOpen(false)}
           onApply={(next) => {
             setFilters(next);

@@ -9,7 +9,7 @@ const STATUS_LABEL = { loaded: 'Loaded', skipped: 'Skipped', failed: 'Failed, wi
 // an admin check right now instead of waiting.
 export function SkipTraceSyncPanel() {
   const queryClient = useQueryClient();
-  const status = useQuery({ queryKey: ['skip-trace-sync-status'], queryFn: getSkipTraceSyncStatus, refetchInterval: 60_000 });
+  const status = useQuery({ queryKey: ['skip-trace-sync-status'], queryFn: getSkipTraceSyncStatus, refetchInterval: 5 * 60_000 }); // the sync itself runs every 10 minutes at most
   const checkNow = useMutation({
     mutationFn: runSkipTraceSyncNow,
     onSettled: () => {

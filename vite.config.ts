@@ -20,6 +20,8 @@ const LANDPORT_ROUTES: { pattern: RegExp; methods: string[] }[] = [
   { pattern: /^\/exports\/[A-Za-z0-9_-]+$/, methods: ['GET'] },
   { pattern: /^\/skip-traces$/, methods: ['GET', 'POST'] },
   { pattern: /^\/skip-traces\/[A-Za-z0-9_-]+$/, methods: ['GET'] },
+  // The parcel at a map point (Search & Buy map). Each call uses Land Portal's daily single-property allowance.
+  { pattern: /^\/properties\/point$/, methods: ['GET'] },
 ];
 
 const MAX_BODY_BYTES = 3_000_000; // a skip-trace order of 5,000 owners is about 2 MB
@@ -104,6 +106,11 @@ function landportalPlugin(env: Record<string, string>): Plugin {
           }
         }
 
+        // Same as the hosted proxy: a plain Idempotency-Key on a POST is passed through so a retry is not charged twice.
+        const rawKey = req.headers['idempotency-key'];
+        const idempotencyKey = typeof rawKey === 'string' ? rawKey : '';
+        const forwardKey = method === 'POST' && /^[A-Za-z0-9:_\-.]{1,255}$/.test(idempotencyKey);
+
         try {
           const upstream = await fetch(`${LANDPORT_V2_BASE}${endpoint}${url.search}`, {
             method,
@@ -111,9 +118,10 @@ function landportalPlugin(env: Record<string, string>): Plugin {
               Authorization: `Bearer ${key}`,
               Accept: 'application/json',
               ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+              ...(forwardKey ? { 'Idempotency-Key': idempotencyKey } : {}),
             },
             body,
-            signal: AbortSignal.timeout(30000),
+            signal: AbortSignal.timeout(55000),
           });
           const text = await upstream.text();
           let parsed: unknown;

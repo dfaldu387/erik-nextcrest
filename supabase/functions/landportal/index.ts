@@ -18,14 +18,17 @@ const ROUTES: { pattern: RegExp; methods: string[] }[] = [
   { pattern: /^\/exports\/[A-Za-z0-9_-]+$/, methods: ['GET'] },
   { pattern: /^\/skip-traces$/, methods: ['GET', 'POST'] },
   { pattern: /^\/skip-traces\/[A-Za-z0-9_-]+$/, methods: ['GET'] },
+  // The parcel at a map point (Search & Buy map). Each call uses Land Portal's daily single-property allowance.
+  { pattern: /^\/properties\/point$/, methods: ['GET'] },
 ];
 const ALLOWED_ROLES = ['admin', 'owner', 'data_manager'];
 const MAX_BODY_BYTES = 3 * 1024 * 1024; // a skip-trace order of 5,000 owners is about 2 MB
 
 const CORS_HEADERS = {
   'Access-Control-Allow-Origin': '*',
-  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type',
+  'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, idempotency-key',
   'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Expose-Headers': 'retry-after',
 };
 const json = (status: number, body: unknown) =>
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...CORS_HEADERS } });
@@ -64,6 +67,11 @@ Deno.serve(async (req) => {
     if (body.length > MAX_BODY_BYTES) return json(400, { success: false, message: 'Request body is too large' });
   }
 
+  // Passed through for POSTs so a retried purchase or skip-trace order is not charged twice (Land Portal binds the key to
+  // the request). Only a plain, bounded token is accepted.
+  const idempotencyKey = req.headers.get('Idempotency-Key') ?? '';
+  const forwardKey = method === 'POST' && /^[A-Za-z0-9:_\-.]{1,255}$/.test(idempotencyKey);
+
   try {
     const upstream = await fetch(`${LANDPORT_V2_BASE}${endpoint}${url.search}`, {
       method,
@@ -71,10 +79,14 @@ Deno.serve(async (req) => {
         Authorization: `Bearer ${key}`,
         Accept: 'application/json',
         ...(body !== undefined ? { 'Content-Type': 'application/json' } : {}),
+        ...(forwardKey ? { 'Idempotency-Key': idempotencyKey } : {}),
       },
       body,
-      signal: AbortSignal.timeout(30000),
+      // A little under the browser's 60 s, so the browser gets this function's answer rather than its own timeout.
+      signal: AbortSignal.timeout(55000),
     });
+    // Land Portal's Retry-After is passed on so the browser waits as long as the provider asks.
+    const retryAfter = upstream.headers.get('Retry-After');
     const text = await upstream.text();
     let parsed: unknown;
     try {
@@ -82,7 +94,9 @@ Deno.serve(async (req) => {
     } catch {
       return json(502, { success: false, message: `Land Portal returned a non-JSON response (HTTP ${upstream.status})` });
     }
-    return json(upstream.status, parsed);
+    const response = json(upstream.status, parsed);
+    if (retryAfter) response.headers.set('Retry-After', retryAfter);
+    return response;
   } catch {
     return json(502, { success: false, message: 'Land Portal did not respond' });
   }

@@ -2,9 +2,17 @@ import { describe, expect, it } from 'vitest';
 import { criteriaToForm, EMPTY_FORM, formToCriteria, formToPanel, validateFilterName } from './savedFilters';
 
 describe('formToPanel', () => {
-  it('drops residential codes when the residential box is not ticked', () => {
+  it('keeps Land use as its own field, separate from the Residential box (as on Land Portal)', () => {
     const panel = formToPanel({ ...EMPTY_FORM, fips: ['12067'], landUseCodes: ['1024'], residential: false });
-    expect(panel.landUseCodes).toEqual([]);
+    expect(panel.landUseCodes).toEqual(['1024']);
+    expect(panel.residential).toBe(false);
+  });
+
+  it('old saved filters: land-use codes without the Residential box were ignored, and still are', () => {
+    expect(criteriaToForm({ fips: ['12067'], landUseCodes: ['1024'], residential: false }).landUseCodes).toEqual([]);
+    expect(criteriaToForm({ fips: ['12067'], landUseCodes: ['1024'], residential: true }).landUseCodes).toEqual(['1024']);
+    // Saved by this version: kept as saved.
+    expect(criteriaToForm(formToCriteria({ ...EMPTY_FORM, landUseCodes: ['7001'] })).landUseCodes).toEqual(['7001']);
   });
 
   it('keeps residential codes when ticked, and reads cities, ZIPs and ranges', () => {

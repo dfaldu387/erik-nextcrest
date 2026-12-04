@@ -12,6 +12,10 @@ export interface InboxFilters {
   areaCodes: string[];
   propertyMatch: PropertyMatch;
   minProperties: number; // 0 means any number of properties
+  /** Property states (two letters) of the matched property; empty means any state. */
+  states: string[];
+  /** SmarterContact account ids (Primary, Z, ...); empty means every account the user can see. */
+  accountIds: string[];
 }
 
 // Whether the conversation is linked to a property in the imported records.
@@ -33,6 +37,8 @@ export const EMPTY_INBOX_FILTERS: InboxFilters = {
   areaCodes: [],
   propertyMatch: 'any',
   minProperties: 0,
+  states: [],
+  accountIds: [],
 };
 
 export type DatePreset = 'today' | 'last_week' | 'this_month' | 'last_month' | 'last_30_days' | 'last_year';
@@ -103,7 +109,30 @@ export function countActiveFilters(filters: InboxFilters): number {
   if (filters.responseFrom || filters.responseTo) count += 1;
   if (filters.areaCodes.length) count += 1;
   if (filters.propertyMatch !== 'any' || filters.minProperties > 0) count += 1;
+  if (filters.states.length) count += 1;
+  if (filters.accountIds.length) count += 1;
   return count;
+}
+
+/** The display name of a SmarterContact account id, e.g. 'primary' -> 'Primary'. */
+export function accountName(accountId: string | null | undefined, accounts: { id: string; label: string }[]): string {
+  if (!accountId) return '';
+  const known = accounts.find((a) => a.id === accountId);
+  if (known) return known.label;
+  if (accountId === 'primary') return 'Primary';
+  return accountId;
+}
+
+/**
+ * The full property (situs) address as one line: street, city, state ZIP. Missing parts are left out; nothing is taken from
+ * the owner's mailing address. Returns '' when no part is known.
+ */
+export function fullPropertyAddress(parts: { street?: string | null; city?: string | null; state?: string | null; zip?: string | null }): string {
+  const clean = (v: string | null | undefined) => (v ?? '').replace(/\s+/g, ' ').trim();
+  const street = clean(parts.street);
+  const city = clean(parts.city);
+  const stateZip = [clean(parts.state), clean(parts.zip)].filter(Boolean).join(' ');
+  return [street, city, stateZip].filter(Boolean).join(', ');
 }
 
 // Checks the response-date range is in order. Returns a message, or null when it is fine.

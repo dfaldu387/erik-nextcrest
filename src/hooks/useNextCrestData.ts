@@ -23,8 +23,11 @@ import {
   getSuppressedPhones,
 } from '@/services/nextcrestData';
 
+// The full property list is the heaviest read in the app (every property, page by page, with owners and phones). Each page
+// already retries on its own, so the query itself does not retry the whole list again, and it is not refetched while this
+// tab has it (the service keeps it in memory; it is cleared when the user changes).
 export function useRecordsQuery() {
-  return useQuery({ queryKey: ['records'], queryFn: getRecords });
+  return useQuery({ queryKey: ['records'], queryFn: getRecords, retry: false, staleTime: Infinity });
 }
 
 // The records loaded so far while the full list is still loading (see getRecordProgress).

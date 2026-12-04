@@ -2,8 +2,11 @@ import type { NotificationInput } from '@/lib/notifications';
 import type { ActivityEvent, DataResult, LandRecord, Market } from '@/data/types';
 import { supabase } from '@/lib/supabase';
 import {
+  type ExportedProperty,
+  type PropertyExportRow,
   type PropertyRow,
   type PropertySearchRow,
+  toExportedProperty,
   toLandRecord,
   toLandRecordFromSearch,
 } from '@/lib/propertyRecords';
@@ -43,7 +46,7 @@ function wrap<T>(data: T, source: DataResult<T>['source']): Promise<DataResult<T
 // queued behind them.
 const PROPERTY_PARTS_AT_ONCE = 3;
 const PROPERTY_SELECT =
-  'id,internal_id,apn_raw,state,county,zip_code,acreage,owner_name,owner_type,marketing_status,total_contacts,last_contacted_at,first_acquired_at,created_at,property_owners(phone_numbers),property_phones(phone_numbers(phone_number))';
+  'id,internal_id,apn_raw,state,county,zip_code,acreage,owner_name,owner_type,marketing_status,total_contacts,last_contacted_at,first_acquired_at,created_at,property_owners(phone_numbers),property_phones(position,phone_numbers(phone_number,line_type))';
 
 // Lowest id and highest id (exclusive) of one part, for hex digit d (0-15). The last part has no upper bound.
 function propertyPartBounds(d: number): { lower: string; upper: string | null } {
@@ -59,7 +62,8 @@ async function fetchPropertyPart(d: number, onRows?: (rows: PropertyRow[]) => vo
   const out: PropertyRow[] = [];
   let last: string | null = null;
   for (;;) {
-    // A page that times out on a busy database is tried again after a wait, so one slow page does not fail the whole list.
+    // A page that times out on a busy database is tried once more after a wait, so one slow page does not fail the whole
+    // list. Only once: repeated retries from every open tab kept a struggling database from recovering.
     const { data, error } = await withRetry(
       () => {
         let query = client.from('properties').select(PROPERTY_SELECT).order('id').limit(PROPERTY_PAGE_SIZE);
@@ -67,8 +71,8 @@ async function fetchPropertyPart(d: number, onRows?: (rows: PropertyRow[]) => vo
         if (upper !== null) query = query.lt('id', upper);
         return query;
       },
-      3,
-      1000,
+      1,
+      2000,
     );
     if (error) throw new Error(`Could not load properties: ${error.message}`);
     const page = (data ?? []) as unknown as PropertyRow[];
@@ -98,7 +102,7 @@ export async function getPropertyRecord(id: string): Promise<LandRecord | null> 
   const { data, error } = await supabase
     .from('properties')
     .select(
-      'id,internal_id,apn_raw,state,county,zip_code,acreage,owner_name,owner_type,marketing_status,total_contacts,last_contacted_at,first_acquired_at,created_at,property_owners(phone_numbers),property_phones(phone_numbers(phone_number))',
+      'id,internal_id,apn_raw,state,county,zip_code,acreage,owner_name,owner_type,marketing_status,total_contacts,last_contacted_at,first_acquired_at,created_at,property_owners(phone_numbers),property_phones(position,phone_numbers(phone_number,line_type))',
     )
     .eq('id', id)
     .maybeSingle();
@@ -257,13 +261,49 @@ export async function getPropertyLabels(propertyIds: string[]): Promise<Record<s
   return out;
 }
 
-/** Every property matching the query (filters, search and account), read in pages of 1000 up to cap. */
-export async function exportProperties(query: Omit<PropertyQuery, 'page' | 'pageSize'>, cap = 20000): Promise<LandRecord[]> {
-  const rows: LandRecord[] = [];
-  for (let page = 1; rows.length < cap; page++) {
-    const result = await searchProperties({ ...query, page, pageSize: 1000 });
-    rows.push(...result.rows);
-    if (result.rows.length < 1000 || rows.length >= result.total) break;
+const EXPORT_PAGE_SIZE = 1000;
+
+/**
+ * Every property matching the query (filters, search and account), up to cap.
+ * Read with export_properties_page (migration 085) in id order, "after the last id seen", so each page costs the same.
+ * The old offset paging through search_properties timed out on deep pages and returned HTTP 500.
+ * The result is in id order; the caller sorts if it needs another order.
+ */
+export async function exportProperties(
+  query: Omit<PropertyQuery, 'page' | 'pageSize' | 'sort' | 'dir'>,
+  cap = 100000,
+  onProgress?: (loaded: number) => void,
+): Promise<ExportedProperty[]> {
+  if (!supabase) throw new Error('NextCrest is not connected to its database.');
+  const client = supabase;
+  const rows: ExportedProperty[] = [];
+  let after: string | null = null;
+  while (rows.length < cap) {
+    const { data, error } = await withRetry(
+      () =>
+        client.rpc('export_properties_page', {
+          p_search: query.search.trim() || null,
+          p_status: query.status || null,
+          p_state: query.state || null,
+          p_county: query.county || null,
+          p_zips: query.zips && query.zips.length > 0 ? query.zips : null,
+          p_account_id: query.accountId || null,
+          p_after: after,
+          p_limit: EXPORT_PAGE_SIZE,
+        }),
+      3,
+      1000,
+    );
+    if (error) {
+      if (error.code === 'PGRST202') throw new Error('The export needs a database update (migration 085) that has not been applied yet.');
+      if (error.code === '57014') throw new Error('The database took too long on this export. Narrow it with a state or county filter and try again.');
+      throw new Error(`The export could not be completed: ${error.message}`);
+    }
+    const page = ((data ?? []) as PropertyExportRow[]).map(toExportedProperty);
+    rows.push(...page);
+    onProgress?.(rows.length);
+    if (page.length < EXPORT_PAGE_SIZE) break;
+    after = page[page.length - 1].id;
   }
   return rows.slice(0, cap);
 }
@@ -368,6 +408,13 @@ export const INBOX_FOLDER_OPTIONS: { key: InboxFolderKey; label: string }[] = [
 
 export interface InboxRecord {
   contactId: string;
+  /** The SmarterContact account the conversation belongs to ('primary', or the id of another account such as Z). */
+  accountId: string;
+  /** The matched property's own address (never the owner's mailing address). Empty when unknown or not matched. */
+  propertyAddress: string;
+  propertyCity: string;
+  propertyState: string;
+  propertyZip: string;
   name: string;
   email: string;
   phone: string;
@@ -397,7 +444,11 @@ export interface InboxQuery {
   accountId?: string | null;
 }
 
-const INBOX_SELECT = 'contact_id,name,email,phone,folders,property_id,last_message,last_message_at,last_direction,labels';
+// The matched property's own (situs) address comes along with each conversation, never the owner's mailing address.
+const INBOX_COLUMNS = 'contact_id,account_id,name,email,phone,folders,property_id,property_count,last_message,last_message_at,last_direction,labels';
+const INBOX_SELECT = `${INBOX_COLUMNS},property:properties(address,city,state,zip_code,owner_name)`;
+// With a state filter the property must exist and be in one of the states, so the join becomes an inner join.
+const INBOX_SELECT_BY_STATE = `${INBOX_COLUMNS},property:properties!inner(address,city,state,zip_code,owner_name)`;
 
 // A Postgres text[] literal, with each value quoted and escaped.
 function pgTextArray(values: string[]): string {
@@ -414,8 +465,15 @@ function localDayStart(day: string, addDays = 0): string {
 function inboxRequest(query: Omit<InboxQuery, 'page' | 'pageSize'>) {
   if (!supabase) return null;
   const f = query.filters;
-  let request = supabase.from('smartercontact_conversations').select(INBOX_SELECT, { count: 'exact' }).contains('folders', [query.folder]);
+  const byState = (f.states ?? []).length > 0;
+  let request = supabase
+    .from('smartercontact_conversations')
+    .select(byState ? INBOX_SELECT_BY_STATE : INBOX_SELECT, { count: 'exact' })
+    .contains('folders', [query.folder]);
+  // The account chosen in the header limits everything; the Account filter narrows further within it.
   if (query.accountId) request = request.eq('account_id', query.accountId);
+  if ((f.accountIds ?? []).length > 0) request = request.in('account_id', f.accountIds);
+  if (byState) request = request.in('property.state', f.states.map((s) => s.toUpperCase()));
 
   const term = query.search.trim().replace(/[%,()*]/g, ' ').trim();
   if (term) request = request.or(`name.ilike.%${term}%,phone.ilike.%${term}%`);
@@ -442,8 +500,20 @@ function inboxRequest(query: Omit<InboxQuery, 'page' | 'pageSize'>) {
 }
 
 function toInboxRecord(row: Record<string, unknown>): InboxRecord {
+  const property = (row.property ?? null) as {
+    address: string | null;
+    city: string | null;
+    state: string | null;
+    zip_code: string | null;
+    owner_name: string | null;
+  } | null;
   return {
     contactId: row.contact_id as string,
+    accountId: (row.account_id as string | null) ?? 'primary',
+    propertyAddress: property?.address ?? '',
+    propertyCity: property?.city ?? '',
+    propertyState: property?.state ?? '',
+    propertyZip: property?.zip_code ?? '',
     name: (row.name as string) ?? '',
     email: (row.email as string | null) ?? '',
     phone: (row.phone as string | null) ?? '',
@@ -453,8 +523,8 @@ function toInboxRecord(row: Record<string, unknown>): InboxRecord {
     lastMessageAt: (row.last_message_at as string | null) ?? null,
     lastDirection: (row.last_direction as string | null) ?? null,
     labels: (row.labels as string[] | null) ?? [],
-    propertyCount: 0,
-    ownerName: '',
+    propertyCount: Number(row.property_count ?? 0),
+    ownerName: property?.owner_name ?? '',
   };
 }
 
@@ -535,6 +605,261 @@ export async function getPropertySummaries(ids: string[]): Promise<Record<string
     };
   }
   return out;
+}
+
+// ---------------------------------------------------------------- Campaign performance (migration 089)
+
+export interface CampaignPerformance {
+  campaignId: string;
+  name: string;
+  fileName: string | null;
+  platform: string | null;
+  accountId: string | null;
+  states: string[];
+  counties: string[];
+  startedAt: string | null;
+  lastSentAt: string | null;
+  lastReplyAt: string | null;
+  lastSyncedAt: string | null;
+  leadsTargeted: number;
+  textsSent: number;
+  replies: number;
+  wrongNumbers: number;
+  optOuts: number;
+}
+
+/** Reply rate as defined with the client: replies received ÷ messages sent × 100. Null when nothing was sent. */
+export function replyRate(replies: number, sent: number): number | null {
+  if (sent <= 0) return null;
+  return Math.round((replies / sent) * 1000) / 10;
+}
+
+export async function getCampaignPerformance(accountId: string | null, since: string | null): Promise<CampaignPerformance[]> {
+  if (!supabase) throw new Error('NextCrest is not connected to its database.');
+  const client = supabase;
+  const { data, error } = await withRetry(() => client.rpc('campaign_performance', { p_account_id: accountId, p_since: since }), 2, 1000);
+  if (error) {
+    if (error.code === 'PGRST202') throw new Error('Campaign performance needs a database update (migration 089) that has not been applied yet.');
+    if (error.code === '57014') throw new Error('The database took too long. Choose a shorter period or one account.');
+    throw new Error(`Campaign performance could not be loaded: ${error.message}`);
+  }
+  return ((data ?? []) as Record<string, unknown>[]).map((r) => ({
+    campaignId: r.campaign_id as string,
+    name: (r.campaign_name as string) ?? '',
+    fileName: (r.file_name as string | null) ?? null,
+    platform: (r.platform as string | null) ?? null,
+    accountId: (r.account_id as string | null) ?? null,
+    states: (r.states as string[] | null) ?? [],
+    counties: (r.counties as string[] | null) ?? [],
+    startedAt: (r.started_at as string | null) ?? null,
+    lastSentAt: (r.last_sent_at as string | null) ?? null,
+    lastReplyAt: (r.last_reply_at as string | null) ?? null,
+    lastSyncedAt: (r.last_synced_at as string | null) ?? null,
+    leadsTargeted: Number(r.leads_targeted ?? 0),
+    textsSent: Number(r.texts_sent ?? 0),
+    replies: Number(r.replies ?? 0),
+    wrongNumbers: Number(r.wrong_numbers ?? 0),
+    optOuts: Number(r.opt_outs ?? 0),
+  }));
+}
+
+// ---------------------------------------------------------------- Data refresh and re-skip (migration 088)
+
+export type RefreshNeed = 'any' | 'data' | 'skip' | 'never_skipped' | 'wrong_number';
+
+export interface RefreshSummary {
+  days: number;
+  total: number;
+  dataStale: number;
+  skipStale: number;
+  neverSkipped: number;
+  wrongNumber: number;
+}
+
+export interface RefreshRecord {
+  id: string;
+  apn: string;
+  ownerName: string;
+  ownerKey: string | null;
+  state: string;
+  county: string;
+  propertyAddress: string;
+  propertyCity: string;
+  zip: string;
+  mailingAddress: string;
+  mailingCity: string;
+  mailingState: string;
+  mailingZip: string;
+  dataSource: string;
+  lastDataUpdate: string | null;
+  lastSkipTracedAt: string | null;
+  lastSkipTraceProvider: string | null;
+  phoneCount: number;
+  wrongNumberCount: number;
+  marketingStatus: string | null;
+  needs: Exclude<RefreshNeed, 'any'>[];
+}
+
+const MIGRATION_088_MISSING = 'This page needs a database update (migration 088) that has not been applied yet.';
+
+export async function getRefreshSummary(days?: number): Promise<RefreshSummary> {
+  if (!supabase) throw new Error('NextCrest is not connected to its database.');
+  const { data, error } = await supabase.rpc('refresh_summary', { p_days: days ?? null });
+  if (error) throw new Error(error.code === 'PGRST202' ? MIGRATION_088_MISSING : `Could not count records to refresh: ${error.message}`);
+  const s = data as Record<string, number>;
+  return {
+    days: Number(s.days),
+    total: Number(s.total),
+    dataStale: Number(s.data_stale),
+    skipStale: Number(s.skip_stale),
+    neverSkipped: Number(s.never_skipped),
+    wrongNumber: Number(s.wrong_number),
+  };
+}
+
+function toRefreshRecord(r: Record<string, unknown>): RefreshRecord {
+  const s = (v: unknown) => ((v as string | null) ?? '').trim();
+  return {
+    id: r.id as string,
+    apn: s(r.apn),
+    ownerName: s(r.owner_name),
+    ownerKey: (r.owner_key as string | null) ?? null,
+    state: s(r.state),
+    county: s(r.county),
+    propertyAddress: s(r.property_address),
+    propertyCity: s(r.property_city),
+    zip: s(r.zip_code),
+    mailingAddress: s(r.mailing_address),
+    mailingCity: s(r.mailing_city),
+    mailingState: s(r.mailing_state),
+    mailingZip: s(r.mailing_zip),
+    dataSource: s(r.data_source),
+    lastDataUpdate: (r.last_data_update as string | null) ?? null,
+    lastSkipTracedAt: (r.last_skip_traced_at as string | null) ?? null,
+    lastSkipTraceProvider: (r.last_skip_trace_provider as string | null) ?? null,
+    phoneCount: Number(r.phone_count ?? 0),
+    wrongNumberCount: Number(r.wrong_number_count ?? 0),
+    marketingStatus: (r.marketing_status as string | null) ?? null,
+    needs: ((r.needs as string[] | null) ?? []) as RefreshRecord['needs'],
+  };
+}
+
+export interface RefreshQuery {
+  need: RefreshNeed;
+  state: string;
+  county: string;
+  days?: number;
+}
+
+/** One page of records that need a refresh, after the record id `after` (keyset paging). */
+export async function getRefreshCandidates(query: RefreshQuery, after: string | null, limit = 100): Promise<RefreshRecord[]> {
+  if (!supabase) throw new Error('NextCrest is not connected to its database.');
+  const client = supabase;
+  const { data, error } = await withRetry(
+    () =>
+      client.rpc('refresh_candidates', {
+        p_need: query.need,
+        p_state: query.state || null,
+        p_county: query.county || null,
+        p_days: query.days ?? null,
+        p_after: after,
+        p_limit: limit,
+      }),
+    2,
+    1000,
+  );
+  if (error) {
+    if (error.code === 'PGRST202') throw new Error(MIGRATION_088_MISSING);
+    if (error.code === '57014') throw new Error('The database took too long. Choose a state or county to narrow the list.');
+    throw new Error(`Could not load records to refresh: ${error.message}`);
+  }
+  return ((data ?? []) as Record<string, unknown>[]).map(toRefreshRecord);
+}
+
+/** Every record matching the refresh query, up to cap, read page by page. */
+export async function exportRefreshCandidates(query: RefreshQuery, cap = 50000): Promise<RefreshRecord[]> {
+  const out: RefreshRecord[] = [];
+  let after: string | null = null;
+  while (out.length < cap) {
+    const page = await getRefreshCandidates(query, after, 1000);
+    out.push(...page);
+    if (page.length < 1000) break;
+    after = page[page.length - 1].id;
+  }
+  return out.slice(0, cap);
+}
+
+export interface PropertyPhone {
+  phone: string;
+  position: number;
+  /** 'import' (purchase file), 'skip_trace', or '' for numbers linked before sources were recorded. */
+  source: string;
+  skipTraceJobId: string | null;
+  addedAt: string;
+  lineType: string | null;
+  wrongNumber: boolean;
+  optedOut: boolean;
+  dnc: boolean;
+}
+
+/** Every phone number linked to a property, in order, with where it came from and whether it may be used. */
+export async function getPropertyPhones(propertyId: string): Promise<PropertyPhone[]> {
+  if (!supabase) return [];
+  const { data, error } = await supabase
+    .from('property_phones')
+    .select('*,phone_numbers(phone_number,line_type,dnc,phone_suppressions(suppression_type))')
+    .eq('property_id', propertyId)
+    .order('position', { ascending: true });
+  if (error) throw new Error(`Could not load the phone numbers: ${error.message}`);
+  return ((data ?? []) as Record<string, unknown>[]).flatMap((row) => {
+    const pn = row.phone_numbers as { phone_number: string; line_type: string | null; dnc: boolean; phone_suppressions: { suppression_type: string }[] | null } | null;
+    if (!pn) return [];
+    const types = new Set((pn.phone_suppressions ?? []).map((s) => s.suppression_type));
+    return [{
+      phone: pn.phone_number,
+      position: Number(row.position ?? 0),
+      source: (row.source as string | null) ?? '',
+      skipTraceJobId: (row.skip_trace_job_id as string | null) ?? null,
+      addedAt: row.created_at as string,
+      lineType: pn.line_type,
+      wrongNumber: types.has('wrong_number'),
+      optedOut: types.has('opt_out'),
+      dnc: pn.dnc || types.has('dnc'),
+    }];
+  });
+}
+
+/** Marks a phone number as a wrong number. With a property, the property is flagged when it has no usable number left. */
+export async function markPhoneWrongNumber(phone: string, propertyId?: string): Promise<{ usableNumbersLeft: number | null }> {
+  if (!supabase) throw new Error('NextCrest is not connected to its database.');
+  const { data, error } = await supabase.rpc('mark_phone_wrong_number', { p_phone: phone, p_property_id: propertyId ?? null });
+  if (error) throw new Error(error.code === 'PGRST202' ? MIGRATION_088_MISSING : error.message);
+  const result = data as { usable_numbers_left: number | null };
+  return { usableNumbersLeft: result.usable_numbers_left };
+}
+
+/** Saves the refresh period (days). Only an admin's change is saved. */
+export async function saveRefreshDays(days: number): Promise<{ ok: true } | { ok: false; message: string }> {
+  if (!supabase) return { ok: false, message: 'NextCrest is not connected to its database.' };
+  if (!Number.isInteger(days) || days < 7 || days > 730) return { ok: false, message: 'Use a whole number of days between 7 and 730.' };
+  const { data, error } = await supabase.from('sc_follow_up_rules').update({ refresh_days: days, updated_at: new Date().toISOString() }).eq('id', 1).select('id');
+  if (error) return { ok: false, message: error.code === 'PGRST204' ? MIGRATION_088_MISSING : `The period could not be saved: ${error.message}` };
+  if (!data || data.length === 0) return { ok: false, message: 'Only an admin can change the refresh period.' };
+  return { ok: true };
+}
+
+/**
+ * The SmarterContact accounts the signed-in user may see, id and name only (my_sc_accounts, migration 087).
+ * Returns null when the database does not have that function yet, so the caller can fall back.
+ */
+export async function getMyScAccounts(): Promise<{ id: string; label: string }[] | null> {
+  if (!supabase) return [];
+  const { data, error } = await supabase.rpc('my_sc_accounts');
+  if (error) {
+    if (error.code === 'PGRST202') return null;
+    throw new Error(`Could not load SmarterContact accounts: ${error.message}`);
+  }
+  return (data ?? []) as { id: string; label: string }[];
 }
 
 // Label names and area codes that exist in the inbox, for the filter pickers (migration 023).
@@ -625,37 +950,28 @@ export async function listInbox(query: InboxQuery): Promise<{ rows: InboxRecord[
   const request = inboxRequest(query);
   if (!request) return { rows: [], total: 0, lastSynced: null };
   const from = (query.page - 1) * query.pageSize;
-  // The page and the "last synced" time are asked for at the same time.
-  const [{ data, error, count }, { data: latest }] = await Promise.all([
-    request.range(from, from + query.pageSize - 1),
-    supabase.from('smartercontact_conversations').select('updated_at').order('updated_at', { ascending: false }).limit(1),
-  ]);
+  // The page and the "last synced" time are asked for at the same time. The time is only re-read every 2 minutes, not on
+  // every page change, filter or search (the sync runs every 5 minutes).
+  const [{ data, error, count }, lastSynced] = await Promise.all([request.range(from, from + query.pageSize - 1), inboxLastSynced()]);
   if (error) throw new Error(`Could not load the inbox: ${error.message}`);
 
+  // The property count and owner name come with the page itself (property_count is kept on the conversation by the
+  // matching, migration 059; the owner name comes from the embedded property). No second request per page.
   const rows = ((data ?? []) as Record<string, unknown>[]).map(toInboxRecord);
-  if (rows.length > 0) {
-    // How many properties each conversation on this page is linked to, for the owner's property count.
-    const { data: links } = await supabase
-      .from('sc_conversation_properties')
-      .select('contact_id,properties(owner_name)')
-      .in('contact_id', rows.map((r) => r.contactId));
-    const counts = new Map<string, number>();
-    const owners = new Map<string, string>();
-    for (const link of (links ?? []) as unknown as { contact_id: string; properties: { owner_name: string | null } | null }[]) {
-      counts.set(link.contact_id, (counts.get(link.contact_id) ?? 0) + 1);
-      if (!owners.has(link.contact_id) && link.properties?.owner_name) owners.set(link.contact_id, link.properties.owner_name);
-    }
-    for (const row of rows) {
-      row.propertyCount = counts.get(row.contactId) ?? 0;
-      row.ownerName = owners.get(row.contactId) ?? '';
-    }
-  }
+  return { rows, total: count ?? 0, lastSynced };
+}
 
-  return {
-    rows,
-    total: count ?? 0,
-    lastSynced: (latest?.[0]?.updated_at as string | undefined) ?? null,
-  };
+let lastSyncedCache: { value: string | null; at: number } | null = null;
+const LAST_SYNCED_TTL_MS = 2 * 60_000;
+
+// When the inbox was last written by the sync (newest updated_at), re-read at most every 2 minutes.
+async function inboxLastSynced(): Promise<string | null> {
+  if (!supabase) return null;
+  if (lastSyncedCache && Date.now() - lastSyncedCache.at < LAST_SYNCED_TTL_MS) return lastSyncedCache.value;
+  const { data } = await supabase.from('smartercontact_conversations').select('updated_at').order('updated_at', { ascending: false }).limit(1);
+  const value = (data?.[0]?.updated_at as string | undefined) ?? null;
+  lastSyncedCache = { value, at: Date.now() };
+  return value;
 }
 
 // Every owned parcel in one state and county, reading only the APN columns (for the exclusion file).
@@ -665,15 +981,19 @@ export async function getOwnedParcels(state: string, county: string): Promise<{ 
   for (let from = 0; ; from += PAGE_SIZE) {
     const { data, error } = await supabase
       .from('properties')
-      .select('id,apn_raw,internal_id,state,county')
-      .eq('state', state)
-      .eq('county', county)
+      .select('id,apn_raw,state,county')
+      // Case-insensitive: Land Portal's county name ("ST. JOHNS") and ours ("St. Johns") must still match, or parcels we
+      // own would be offered for purchase again. Wildcards in the name are escaped so it matches literally.
+      .ilike('state', state.replace(/[\\%_]/g, (c) => `\\${c}`))
+      .ilike('county', county.trim().replace(/[\\%_]/g, (c) => `\\${c}`))
       .order('id')
       .range(from, from + PAGE_SIZE - 1);
     if (error) throw new Error(`Could not load parcels: ${error.message}`);
     const page = data ?? [];
     for (const row of page) {
-      parcels.push({ apn: row.apn_raw ?? row.internal_id, state: row.state, county: row.county ?? '' });
+      // A property without an APN cannot be matched by APN (the internal id is not an APN); it is still caught by the
+      // database check on the Land Portal property id.
+      if (row.apn_raw) parcels.push({ apn: row.apn_raw, state: row.state, county: row.county ?? '' });
     }
     if (page.length < PAGE_SIZE) break;
   }
@@ -753,6 +1073,8 @@ export interface CommitResult {
   batchId: string;
   committed: number;
   failed: number;
+  /** Rows the review expected to be new that the database already had; skipped and left unchanged. */
+  alreadyInDatabase?: number;
   firstError: string | null;
   phonesLinked: number;
   dncNumbers: number;
@@ -786,19 +1108,54 @@ async function matchConversationsInParts(client: SupabaseClient): Promise<string
   }
 }
 
-// Inserts one piece of properties. A piece that still fails after its retries is split in half and each half is tried
-// again, so one slow stretch does not fail 500 rows; only the rows that keep failing are counted as failed.
-async function insertPiece(
-  client: SupabaseClient,
-  piece: PropertyInsert[],
-): Promise<{ saved: { id: string; internal_id: string }[]; failed: number; error: string | null }> {
+interface PieceResult {
+  saved: { id: string; internal_id: string }[];
+  /** Rows the database already had from another import or source: skipped, left unchanged. */
+  existing: number;
+  failed: number;
+  error: string | null;
+}
+
+// Set once the database says import_properties_piece (migration 086) is missing, so later pieces go straight to the
+// plain insert instead of asking again.
+let conflictSafeInsertMissing = false;
+
+// Inserts one piece of properties with import_properties_piece (migration 086): the database skips any row that is
+// already there (ON CONFLICT DO NOTHING) and says which rows were saved, so a parcel imported by someone else meanwhile,
+// or a retry after a lost response, no longer fails the whole piece. A piece that still fails after its retries is split
+// in half and each half is tried again; only the rows that keep failing are counted as failed.
+async function insertPiece(client: SupabaseClient, piece: PropertyInsert[]): Promise<PieceResult> {
+  if (!conflictSafeInsertMissing) {
+    const { data, error } = await retry(() => client.rpc('import_properties_piece', { p_rows: piece }));
+    if (!error) {
+      const saved: PieceResult['saved'] = [];
+      let existing = 0;
+      for (const row of (data ?? []) as { internal_id: string; property_id: string | null; outcome: string }[]) {
+        if ((row.outcome === 'inserted' || row.outcome === 'saved_earlier') && row.property_id) saved.push({ id: row.property_id, internal_id: row.internal_id });
+        else existing += 1;
+      }
+      return { saved, existing, failed: 0, error: null };
+    }
+    if (error.code === 'PGRST202') conflictSafeInsertMissing = true;
+    else return splitPiece(client, piece, error);
+  }
+  // Fallback while migration 086 is not applied: the old plain insert.
   const { data, error } = await retry(() => client.from('properties').insert(piece).select('id,internal_id'));
-  if (!error) return { saved: (data ?? []) as { id: string; internal_id: string }[], failed: 0, error: null };
-  if (piece.length <= 50 || !isTransientError(error)) return { saved: [], failed: piece.length, error: error.message };
+  if (!error) return { saved: (data ?? []) as PieceResult['saved'], existing: 0, failed: 0, error: null };
+  return splitPiece(client, piece, error);
+}
+
+async function splitPiece(client: SupabaseClient, piece: PropertyInsert[], error: { code?: string; message: string }): Promise<PieceResult> {
+  // A unique violation only reaches here on the fallback path; splitting isolates the conflicting rows.
+  const splittable = isTransientError(error) || error.code === '23505';
+  if (piece.length <= 1 || (!splittable) || (piece.length <= 50 && error.code !== '23505')) {
+    if (error.code === '23505') return { saved: [], existing: piece.length, failed: 0, error: null };
+    return { saved: [], existing: 0, failed: piece.length, error: error.message };
+  }
   const half = Math.ceil(piece.length / 2);
   const a = await insertPiece(client, piece.slice(0, half));
   const b = await insertPiece(client, piece.slice(half));
-  return { saved: [...a.saved, ...b.saved], failed: a.failed + b.failed, error: a.error ?? b.error };
+  return { saved: [...a.saved, ...b.saved], existing: a.existing + b.existing, failed: a.failed + b.failed, error: a.error ?? b.error };
 }
 
 // Links each property to its phone numbers. A number is stored once. A DNC flag turns on, and never off.
@@ -963,13 +1320,16 @@ export async function commitImport(args: {
     lastProgressSave = now;
     await client.from('import_batches').update({ committed_rows: committed, failed_rows: failed }).eq('id', batchId);
   };
+  let alreadyInDatabase = 0;
   await runQueue(pieces, COMMIT_CONCURRENCY, async (piece) => {
     const result = await insertPiece(client, piece);
     failed += result.failed;
-    committed += piece.length - result.failed;
+    alreadyInDatabase += result.existing;
+    // Counted from what the database says it saved, not estimated from the piece size.
+    committed += result.saved.length;
     firstError ??= result.error;
     for (const row of result.saved) propertyIds.set(row.internal_id, row.id);
-    args.onProgress?.(Math.min(committed + failed, rows.length), rows.length);
+    args.onProgress?.(Math.min(committed + failed + alreadyInDatabase, rows.length), rows.length);
     await saveProgress();
   });
   await saveProgress(true);
@@ -988,6 +1348,14 @@ export async function commitImport(args: {
       dncNumbers = result.dnc;
     } catch (error) {
       phoneError = error instanceof Error ? error.message : 'Phone numbers could not be saved.';
+    }
+    // A file with phones is a skip-traced export (Land Portal *_traced_data.csv): record that each owner was traced, so
+    // the Skip Tracing page shows them as traced and they are not ordered and paid for again (migration 091).
+    if (!phoneError) {
+      const recorded = await retry(() => client.rpc('record_import_skip_traces', { p_batch: batchId, p_provider: 'landportal' }));
+      if (recorded.error && recorded.error.code !== 'PGRST202') {
+        phoneError = `Phones were saved, but the skip trace was not recorded: ${recorded.error.message}`;
+      }
     }
     stageLog('save phone numbers', phoneStart, `${phonesLinked} links, ${dncNumbers} DNC`);
   }
@@ -1018,6 +1386,10 @@ export async function commitImport(args: {
     .update({
       committed_rows: committed,
       failed_rows: failed,
+      // Rows the review expected to be new but the database already had (saved meanwhile by another import, or a
+      // differently spelled county): moved from "new" to "already owned" so the history adds up.
+      new_rows: Math.max(0, args.counts.newRows - alreadyInDatabase),
+      existing_rows: args.counts.existing + alreadyInDatabase,
       status,
       error_summary: firstError ?? phoneError ?? alignError,
     })
@@ -1026,8 +1398,8 @@ export async function commitImport(args: {
     throw new Error(`Rows were saved, but the batch status could not be updated: ${finished.error.message}`);
   }
 
-  stageLog('import total', commitStart, `${committed} saved, ${failed} failed, ${ratePerSecond(committed + failed, performance.now() - commitStart)}`);
-  return { batchId, committed, failed, firstError, phonesLinked, dncNumbers, phoneError, filesInFolder };
+  stageLog('import total', commitStart, `${committed} saved, ${alreadyInDatabase} already in the database, ${failed} failed, ${ratePerSecond(committed + failed, performance.now() - commitStart)}`);
+  return { batchId, committed, failed, alreadyInDatabase, firstError, phonesLinked, dncNumbers, phoneError, filesInFolder };
 }
 
 // The original files of an import, read back so an interrupted import can be finished. Each file comes from the project
@@ -1489,9 +1861,9 @@ export async function getDashboardSummary(): Promise<DashboardSummary> {
     };
   }
   // The function can run past the database's statement limit (code 57014) while the database is busy. A timeout is
-  // retried twice, 1.5 s and 3 s apart, before the dashboard shows an error.
+  // retried once, after 3 s, before the dashboard shows an error: more retries only add load to a busy database.
   const client = supabase;
-  const { data, error } = await withRetry(() => client.rpc('dashboard_summary'), 2, 1500);
+  const { data, error } = await withRetry(() => client.rpc('dashboard_summary'), 1, 3000);
   if (error) throw new Error(`Could not load the dashboard: ${error.message}`);
   const raw = (data ?? {}) as Record<string, unknown>;
   const num = (key: string) => Number(raw[key] ?? 0);

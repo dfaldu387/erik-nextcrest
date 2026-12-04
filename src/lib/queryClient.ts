@@ -3,7 +3,9 @@ import { QueryClient } from '@tanstack/react-query';
 // Shared query client. auth.ts uses it to drop per-user data when the signed-in user changes.
 export const queryClient = new QueryClient({
   defaultOptions: {
-    queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 60_000 },
+    // 5 minutes: the SmarterContact sync runs every 5 minutes, so data rarely changes faster than that, and screens that
+    // change data refresh their own queries (invalidateQueries). With 1 minute, every return to a page re-read it.
+    queries: { retry: 1, refetchOnWindowFocus: false, staleTime: 5 * 60_000 },
   },
 });
 

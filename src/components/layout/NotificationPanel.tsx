@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query';
+import { useQuery, useQueryClient } from '@tanstack/react-query';
 import { AlertTriangle, Bell, BellOff, CheckCheck, Info, OctagonAlert } from 'lucide-react';
 import { useEffect, useMemo, useRef, useState } from 'react';
 import { Link } from 'react-router-dom';
@@ -20,8 +20,18 @@ export function NotificationPanel() {
   const [read, setRead] = useState<Set<string>>(() => readDismissed());
   const root = useRef<HTMLDivElement>(null);
 
-  const summary = useQuery({ queryKey: ['dashboard-summary'], queryFn: getDashboardSummary, staleTime: DASHBOARD_STALE_MS });
-  const extras = useQuery({ queryKey: ['notification-extras'], queryFn: getNotificationExtras, staleTime: 60_000, refetchInterval: 120_000 });
+  // The bell is on every page. dashboard_summary counts the whole properties table, so the bell only asks for it when it
+  // is opened, or reuses it when the Overview page has already loaded it (same query key). It used to run on every page
+  // load of every tab. The light checks (sync state, alerts, failed imports) refresh every 5 minutes, not every 2.
+  const queryClient = useQueryClient();
+  const summaryCached = queryClient.getQueryData(['dashboard-summary']) !== undefined;
+  const summary = useQuery({
+    queryKey: ['dashboard-summary'],
+    queryFn: getDashboardSummary,
+    staleTime: DASHBOARD_STALE_MS,
+    enabled: open || summaryCached,
+  });
+  const extras = useQuery({ queryKey: ['notification-extras'], queryFn: getNotificationExtras, staleTime: DASHBOARD_STALE_MS, refetchInterval: DASHBOARD_STALE_MS });
 
   const items = useMemo(
     () =>
@@ -36,7 +46,8 @@ export function NotificationPanel() {
     [summary.data, extras.data],
   );
   const unread = unreadNotifications(items, read);
-  const loading = (summary.isPending || extras.isPending) && items.length === 0;
+  // A disabled query is "pending" too; only a query that is actually fetching counts as loading.
+  const loading = (summary.isFetching || extras.isPending) && items.length === 0;
 
   useEffect(() => {
     if (!open) return;

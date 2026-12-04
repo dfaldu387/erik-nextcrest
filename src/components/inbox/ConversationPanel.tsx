@@ -3,6 +3,9 @@ import { Check, MoreHorizontal, Send, User, X } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { Link } from 'react-router-dom';
 import { useConversationMessagesQuery, useConversationNotesQuery, usePropertyFactsQuery } from '@/hooks/useNextCrestData';
+import { AccountBadge } from '@/components/inbox/AccountBadge';
+import { useAccountScope } from '@/lib/accountScope';
+import { accountName, fullPropertyAddress } from '@/lib/inboxFilters';
 import { ContactFieldsForm } from '@/components/inbox/ContactFieldsForm';
 import { formatDate } from '@/lib/format';
 import { refreshConversationFromSmarterContact, type OpenRefreshState } from '@/lib/scRefresh';
@@ -119,8 +122,8 @@ function PropertyFactsSection({ propertyId }: { propertyId: string }) {
   const rows: [string, string][] = [
     ['Owner', or(data.ownerName)],
     ['Owner type', or(data.ownerType ?? '')],
-    ['Property address', [data.propertyAddress, data.propertyCity, data.propertyZip].filter(Boolean).join(', ') || '—'],
-    ['Mailing address', [data.mailingAddress, data.mailingCity, data.mailingState, data.mailingZip].filter(Boolean).join(', ') || '—'],
+    ['Property address', fullPropertyAddress({ street: data.propertyAddress, city: data.propertyCity, state: data.state, zip: data.propertyZip }) || '—'],
+    ["Owner's mailing address", fullPropertyAddress({ street: data.mailingAddress, city: data.mailingCity, state: data.mailingState, zip: data.mailingZip }) || '—'],
     ['APN', or(data.apn)],
     ['County', data.county ? `${data.county}, ${data.state}` : '—'],
     ['Acres', data.acres ? `${data.acres} ac` : '—'],
@@ -327,6 +330,7 @@ export function ConversationPanel({ row, onClose }: { row: InboxRecord; onClose:
     else setActionError(result.message);
   };
   const name = row.name || row.ownerName || formatPhone(row.phone);
+  const { accounts } = useAccountScope();
   const groups = groupByDay(messages.data ?? []);
 
   // Opening a conversation asks the local sync for its latest messages, then reloads the thread and the list row.
@@ -356,7 +360,10 @@ export function ConversationPanel({ row, onClose }: { row: InboxRecord; onClose:
           {row.name ? initials(row.name, row.phone) : <User size={16} aria-hidden />}
         </div>
         <div className="min-w-0 flex-1">
-          <div className="truncate font-semibold">{name}</div>
+          <div className="flex items-center gap-1.5">
+            <span className="truncate font-semibold">{name}</span>
+            <AccountBadge name={accountName(row.accountId, accounts)} />
+          </div>
           <div className="whitespace-nowrap text-xs tabular-nums text-muted-foreground">{formatPhone(row.phone)}</div>
         </div>
         <button
@@ -466,6 +473,10 @@ export function ConversationPanel({ row, onClose }: { row: InboxRecord; onClose:
           <ContactFieldsForm contactId={row.contactId} phone={row.phone} labels={row.labels} propertyId={row.propertyId} />
       {tab === 'info' && (
         <dl className="space-y-4 overflow-y-auto px-4 py-4 text-sm">
+          <div>
+            <dt className="text-xs text-muted-foreground">SmarterContact account</dt>
+            <dd>{accountName(row.accountId, accounts) || '—'}</dd>
+          </div>
           <div>
             <dt className="text-xs text-muted-foreground">Name</dt>
             <dd>{row.name || '—'}</dd>

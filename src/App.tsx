@@ -9,6 +9,7 @@ import { Campaigns } from '@/pages/Campaigns';
 import { CommandCenter } from '@/pages/CommandCenter';
 import { DataPurchases } from '@/pages/DataPurchases';
 import { DataPurchaseDetail } from '@/pages/DataPurchaseDetail';
+import { DataRefresh } from '@/pages/DataRefresh';
 import { CheckBeforeBuying } from '@/pages/CheckBeforeBuying';
 import { SearchAndBuy } from '@/pages/SearchAndBuy';
 import { SkipTrace } from '@/pages/SkipTrace';
@@ -78,6 +79,7 @@ function App() {
                 />
               }
             />
+            <Route path="/data-refresh" element={<AllAccountsOnly name="Data Refresh"><DataRefresh /></AllAccountsOnly>} />
             <Route path="/import-export" element={<AllAccountsOnly name="Import and Export"><ImportExport /></AllAccountsOnly>} />
             <Route path="/integrations" element={<Integrations />} />
             <Route path="/reports" element={<Reports />} />

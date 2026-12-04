@@ -1,6 +1,12 @@
-import { CalendarDays, ChevronLeft, ChevronRight } from 'lucide-react';
+import { CalendarDays, ChevronLeft, ChevronRight, X } from 'lucide-react';
 import { useEffect, useRef, useState } from 'react';
 import { localDateKey } from '@/lib/followUpSchedule';
+
+export interface DatePreset {
+  label: string;
+  /** YYYY-MM-DD */
+  value: string;
+}
 
 interface DatePickerProps {
   /** YYYY-MM-DD, or empty when no date is chosen. */
@@ -9,9 +15,20 @@ interface DatePickerProps {
   disabled?: boolean;
   id?: string;
   placeholder?: string;
+  /** Quick choices under the calendar. Defaults to the follow-up choices (Today, Tomorrow, In 1 week, In 2 weeks). */
+  presets?: DatePreset[];
+  /** Fill the width of its container instead of the fixed field width. */
+  fullWidth?: boolean;
+  /** Shorter date text ("Dec 4, 2026"), for narrow fields. */
+  compact?: boolean;
+  /** Accessible name when there is no visible label. */
+  ariaLabel?: string;
+  /** Earliest year in the year list (default 1950). */
+  minYear?: number;
 }
 
 const WEEKDAY_LABELS = ['Mo', 'Tu', 'We', 'Th', 'Fr', 'Sa', 'Su'];
+const MONTHS = ['January', 'February', 'March', 'April', 'May', 'June', 'July', 'August', 'September', 'October', 'November', 'December'];
 
 function parseKey(key: string): Date {
   const [y, m, d] = key.split('-').map(Number);
@@ -20,6 +37,10 @@ function parseKey(key: string): Date {
 
 function formatLong(key: string): string {
   return parseKey(key).toLocaleDateString('en-US', { weekday: 'short', month: 'short', day: 'numeric', year: 'numeric' });
+}
+
+function formatShort(key: string): string {
+  return parseKey(key).toLocaleDateString('en-US', { month: 'short', day: 'numeric', year: 'numeric' });
 }
 
 function addDays(base: Date, days: number): Date {
@@ -34,8 +55,26 @@ function calendarDays(month: Date): Date[] {
   return Array.from({ length: 42 }, (_, i) => addDays(start, i));
 }
 
-/** A date field in the app's style. Shows the date in words, with quick choices. Past dates are allowed, for overdue follow-ups. */
-export function DatePicker({ value, onChange, disabled = false, id, placeholder = 'Pick a date' }: DatePickerProps) {
+const FOLLOW_UP_PRESETS = (): DatePreset[] => [
+  { label: 'Today', value: localDateKey() },
+  { label: 'Tomorrow', value: localDateKey(addDays(new Date(), 1)) },
+  { label: 'In 1 week', value: localDateKey(addDays(new Date(), 7)) },
+  { label: 'In 2 weeks', value: localDateKey(addDays(new Date(), 14)) },
+];
+
+/** A date field in the app's style, with a calendar, month and year lists and quick choices. */
+export function DatePicker({
+  value,
+  onChange,
+  disabled = false,
+  id,
+  placeholder = 'Pick a date',
+  presets,
+  fullWidth = false,
+  compact = false,
+  ariaLabel,
+  minYear = 1950,
+}: DatePickerProps) {
   const [open, setOpen] = useState(false);
   const [viewMonth, setViewMonth] = useState(() => {
     const base = value ? parseKey(value) : new Date();
@@ -43,6 +82,9 @@ export function DatePicker({ value, onChange, disabled = false, id, placeholder 
   });
   const rootRef = useRef<HTMLDivElement>(null);
   const todayKey = localDateKey();
+  const quick = presets ?? FOLLOW_UP_PRESETS();
+  const thisYear = new Date().getFullYear();
+  const years = Array.from({ length: thisYear + 5 - minYear + 1 }, (_, i) => thisYear + 5 - i);
 
   useEffect(() => {
     if (!open) return;
@@ -66,36 +108,67 @@ export function DatePicker({ value, onChange, disabled = false, id, placeholder 
   };
 
   const shift = (months: number) => setViewMonth((m) => new Date(m.getFullYear(), m.getMonth() + months, 1));
-
   const days = calendarDays(viewMonth);
-  const monthLabel = viewMonth.toLocaleDateString('en-US', { month: 'long', year: 'numeric' });
+  const shown = value ? (compact ? formatShort(value) : formatLong(value)) : placeholder;
 
   return (
-    <div ref={rootRef} className="relative w-full sm:w-56">
-      <button
-        id={id}
-        type="button"
-        disabled={disabled}
-        aria-haspopup="dialog"
-        aria-expanded={open}
-        onClick={() => {
-          if (!open && value) setViewMonth(new Date(parseKey(value).getFullYear(), parseKey(value).getMonth(), 1));
-          setOpen((o) => !o);
-        }}
-        className="field flex w-full items-center justify-between gap-2 text-left"
-      >
-        <span className={value ? 'text-foreground' : 'text-muted-foreground'}>{value ? formatLong(value) : placeholder}</span>
-        <CalendarDays size={16} aria-hidden="true" className="shrink-0 text-muted-foreground" />
-      </button>
+    <div ref={rootRef} className={`relative ${fullWidth ? 'w-full min-w-0' : 'w-full sm:w-56'}`}>
+      <div className="relative">
+        <button
+          id={id}
+          type="button"
+          disabled={disabled}
+          aria-haspopup="dialog"
+          aria-expanded={open}
+          aria-label={ariaLabel ? `${ariaLabel}: ${value ? formatLong(value) : 'not set'}` : undefined}
+          onClick={() => {
+            if (!open && value) setViewMonth(new Date(parseKey(value).getFullYear(), parseKey(value).getMonth(), 1));
+            setOpen((o) => !o);
+          }}
+          className={`field flex w-full items-center gap-2 text-left ${value ? 'pr-8' : ''}`}
+        >
+          <CalendarDays size={15} aria-hidden="true" className="shrink-0 text-muted-foreground" />
+          <span className={`truncate ${value ? 'text-foreground' : 'text-muted-foreground'}`}>{shown}</span>
+        </button>
+        {value && !disabled && (
+          <button
+            type="button"
+            aria-label={ariaLabel ? `Clear ${ariaLabel}` : 'Clear date'}
+            onClick={() => onChange('')}
+            className="absolute right-1.5 top-1/2 flex h-6 w-6 -translate-y-1/2 items-center justify-center rounded text-muted-foreground hover:bg-muted hover:text-foreground"
+          >
+            <X size={13} aria-hidden="true" />
+          </button>
+        )}
+      </div>
 
       {open && (
-        <div role="dialog" aria-label="Choose a date" className="card absolute left-0 z-20 mt-2 w-72 space-y-3 p-3 shadow-lg">
-          <div className="flex items-center justify-between">
-            <button type="button" className="btn-secondary h-8 w-8 p-0" aria-label="Previous month" onClick={() => shift(-1)}>
+        <div role="dialog" aria-label={ariaLabel ? `Choose ${ariaLabel}` : 'Choose a date'} className="card absolute left-0 z-30 mt-2 w-72 space-y-3 p-3 shadow-lg">
+          <div className="flex items-center gap-1.5">
+            <button type="button" className="btn-secondary h-8 w-8 shrink-0 p-0" aria-label="Previous month" onClick={() => shift(-1)}>
               <ChevronLeft size={16} aria-hidden="true" />
             </button>
-            <span className="text-sm font-semibold">{monthLabel}</span>
-            <button type="button" className="btn-secondary h-8 w-8 p-0" aria-label="Next month" onClick={() => shift(1)}>
+            <select
+              aria-label="Month"
+              className="field h-8 min-w-0 flex-1 px-2 text-sm"
+              value={viewMonth.getMonth()}
+              onChange={(e) => setViewMonth((m) => new Date(m.getFullYear(), Number(e.target.value), 1))}
+            >
+              {MONTHS.map((m, i) => (
+                <option key={m} value={i}>{m}</option>
+              ))}
+            </select>
+            <select
+              aria-label="Year"
+              className="field h-8 w-20 shrink-0 px-2 text-sm"
+              value={viewMonth.getFullYear()}
+              onChange={(e) => setViewMonth((m) => new Date(Number(e.target.value), m.getMonth(), 1))}
+            >
+              {years.map((y) => (
+                <option key={y} value={y}>{y}</option>
+              ))}
+            </select>
+            <button type="button" className="btn-secondary h-8 w-8 shrink-0 p-0" aria-label="Next month" onClick={() => shift(1)}>
               <ChevronRight size={16} aria-hidden="true" />
             </button>
           </div>
@@ -121,7 +194,7 @@ export function DatePicker({ value, onChange, disabled = false, id, placeholder 
                   aria-pressed={selected}
                   className={[
                     'h-8 rounded-md text-[13px] tabular-nums transition-colors',
-                    selected ? 'bg-primary text-primary-foreground font-semibold' : 'hover:bg-muted',
+                    selected ? 'bg-primary font-semibold text-primary-foreground' : 'hover:bg-muted',
                     !selected && !inMonth ? 'text-muted-foreground/50' : '',
                     !selected && isToday ? 'ring-1 ring-primary' : '',
                   ].join(' ')}
@@ -133,11 +206,14 @@ export function DatePicker({ value, onChange, disabled = false, id, placeholder 
           </div>
 
           <div className="flex flex-wrap gap-1.5 border-t border-border pt-3">
-            <button type="button" className="btn-secondary h-7 px-2 text-xs" onClick={() => choose(todayKey)}>Today</button>
-            <button type="button" className="btn-secondary h-7 px-2 text-xs" onClick={() => choose(localDateKey(addDays(new Date(), 1)))}>Tomorrow</button>
-            <button type="button" className="btn-secondary h-7 px-2 text-xs" onClick={() => choose(localDateKey(addDays(new Date(), 7)))}>In 1 week</button>
-            <button type="button" className="btn-secondary h-7 px-2 text-xs" onClick={() => choose(localDateKey(addDays(new Date(), 14)))}>In 2 weeks</button>
-            <button type="button" className="ml-auto h-7 px-2 text-xs text-muted-foreground hover:text-foreground" onClick={() => choose('')}>Clear</button>
+            {quick.map((p) => (
+              <button key={p.label} type="button" className="btn-secondary h-7 px-2 text-xs" onClick={() => choose(p.value)}>
+                {p.label}
+              </button>
+            ))}
+            <button type="button" className="ml-auto h-7 px-2 text-xs text-muted-foreground hover:text-foreground" onClick={() => choose('')}>
+              Clear
+            </button>
           </div>
         </div>
       )}

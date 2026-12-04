@@ -10,6 +10,12 @@ export type MarketingStatus =
 
 export type OwnerType = 'Individual' | 'LLC' | 'Trust' | 'Corporation';
 
+/** One phone of a property: the number and its line type ('mobile', 'landline', 'voip', ...) when the source gave it. */
+export interface PhoneOption {
+  number: string;
+  lineType: string | null;
+}
+
 export interface LandRecord {
   id: string;
   apn: string;
@@ -20,6 +26,8 @@ export interface LandRecord {
   ownerName: string;
   ownerType: OwnerType;
   phone: string;
+  /** Every phone of the property in its saved order, with its line type when known (for picking the number to text). */
+  phoneList?: PhoneOption[];
   status: MarketingStatus;
   timesContacted: number;
   responded: boolean;

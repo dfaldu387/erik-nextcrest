@@ -137,7 +137,10 @@ export function CommitPanel({ files, reviewed, summary, filename, onSaved }: Com
 
       {saved && state.status === 'done' && (
         <p role="status" className="text-sm text-green-800 dark:text-green-200">
-          Saved {formatCount(state.result.committed)} properties. The batch is in the import history below.
+          Saved {formatCount(state.result.committed)} properties.
+          {state.result.alreadyInDatabase ? ` ${formatCount(state.result.alreadyInDatabase)} were already in the database and were left unchanged.` : ''}
+          {state.result.failed ? ` ${formatCount(state.result.failed)} could not be saved${state.result.firstError ? ` (${state.result.firstError})` : ''}.` : ''}
+          {' '}The batch is in the import history below.
           {state.result.filesInFolder ? ' The original files are in the "land portal data" folder of the project.' : ''}
         </p>
       )}

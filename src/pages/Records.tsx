@@ -13,6 +13,7 @@ import { usePropertiesQuery, usePropertyFilterOptionsQuery, usePropertyLabelsQue
 import { useAccountScope } from '@/lib/accountScope';
 import { downloadCsv, toCsv } from '@/lib/csv';
 import type { LandRecord, MarketingStatus } from '@/data/types';
+import type { ExportedProperty } from '@/lib/propertyRecords';
 import { daysSince, formatAcres, formatDate } from '@/lib/format';
 import { exportProperties, getPropertyLabels, type PropertySort } from '@/services/nextcrestData';
 
@@ -20,31 +21,78 @@ const PROPERTY_EXPORT_COLUMNS: ExportColumn[] = [
   { key: 'apn', label: 'APN' },
   { key: 'owner', label: 'Owner' },
   { key: 'phone', label: 'Phone' },
+  { key: 'phones', label: 'All phones' },
+  { key: 'propertyAddress', label: 'Property address' },
+  { key: 'propertyCity', label: 'Property city' },
   { key: 'county', label: 'County' },
-  { key: 'state', label: 'State' },
-  { key: 'zip', label: 'ZIP' },
+  { key: 'state', label: 'Property state' },
+  { key: 'zip', label: 'Property ZIP' },
+  { key: 'mailingAddress', label: 'Mailing address' },
+  { key: 'mailingCity', label: 'Mailing city' },
+  { key: 'mailingState', label: 'Mailing state' },
+  { key: 'mailingZip', label: 'Mailing ZIP' },
   { key: 'acres', label: 'Acres' },
   { key: 'status', label: 'Status' },
   { key: 'times', label: 'Times contacted' },
   { key: 'last', label: 'Last contacted' },
+  { key: 'source', label: 'Data source' },
   { key: 'labels', label: 'Labels' },
 ];
 
-function exportValue(r: LandRecord, key: string, labels: string[]): string | number {
+function exportValue(r: ExportedProperty, key: string, labels: string[]): string | number {
   switch (key) {
     case 'apn': return r.apn;
     case 'owner': return r.ownerName;
     case 'phone': return r.phone;
+    case 'phones': return r.phones.join('; ');
+    case 'propertyAddress': return r.propertyAddress;
+    case 'propertyCity': return r.propertyCity;
     case 'county': return r.county;
     case 'state': return r.state;
     case 'zip': return r.zip;
+    case 'mailingAddress': return r.mailingAddress;
+    case 'mailingCity': return r.mailingCity;
+    case 'mailingState': return r.mailingState;
+    case 'mailingZip': return r.mailingZip;
     case 'acres': return r.acres;
     case 'status': return statusConfig[r.status]?.label ?? r.status;
     case 'times': return r.timesContacted;
     case 'last': return r.lastContactedAt ?? '';
+    case 'source': return sourceLabel(r.source);
     case 'labels': return labels.join('; ');
     default: return '';
   }
+}
+
+// Plain names for the stored data source codes.
+function sourceLabel(source: string): string {
+  if (source === 'land_portal') return 'Land Portal';
+  if (!source) return '';
+  return source.replace(/_/g, ' ').replace(/\b\w/g, (c) => c.toUpperCase());
+}
+
+// Puts exported rows in the same order as the list on screen (the export reads them in id order).
+function sortForExport(rows: ExportedProperty[], sort: PropertySort, dir: 'asc' | 'desc'): ExportedProperty[] {
+  const key = (r: ExportedProperty): string | number | null => {
+    switch (sort) {
+      case 'apn': return r.apn;
+      case 'county': return `${r.state}, ${r.county}`;
+      case 'acres': return r.acres;
+      case 'status': return r.status;
+      case 'times': return r.timesContacted;
+      case 'last': return r.lastContactedAt;
+      default: return r.ownerName;
+    }
+  };
+  const sign = dir === 'desc' ? -1 : 1;
+  return [...rows].sort((a, b) => {
+    const x = key(a);
+    const y = key(b);
+    if (x === y) return a.id < b.id ? -1 : 1;
+    if (x === null || x === '') return 1; // empty values last, as on screen
+    if (y === null || y === '') return -1;
+    return (x < y ? -1 : 1) * sign;
+  });
 }
 
 const STATUS_OPTIONS = Object.keys(statusConfig) as MarketingStatus[];
@@ -133,8 +181,9 @@ export function Records() {
     setExportBusy(true);
     setExportError(null);
     try {
-      const records = await exportProperties({ search: debouncedQ.trim(), status, state, county, zips, sort: sortKey, dir, accountId });
-      const labelMap = await getPropertyLabels(records.map((r) => r.id));
+      const records = sortForExport(await exportProperties({ search: debouncedQ.trim(), status, state, county, zips, accountId }), sortKey, dir);
+      const needLabels = labels.length > 0 || columns.includes('labels');
+      const labelMap = needLabels ? await getPropertyLabels(records.map((r) => r.id)) : {};
       const wanted = new Set(labels);
       const kept = records.filter((r) => wanted.size === 0 || (labelMap[r.id] ?? []).some((name) => wanted.has(name)));
       const headers = columns.map((key) => PROPERTY_EXPORT_COLUMNS.find((c) => c.key === key)?.label ?? key);

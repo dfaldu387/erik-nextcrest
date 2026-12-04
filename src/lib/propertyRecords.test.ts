@@ -78,6 +78,7 @@ describe('toLandRecord', () => {
       ownerName: 'HYDE JIMMY A',
       ownerType: 'Individual',
       phone: '3525550100',
+      phoneList: [{ number: '3525550100', lineType: null }],
       status: 'never_marketed',
       timesContacted: 0,
       responded: false,
@@ -85,6 +86,25 @@ describe('toLandRecord', () => {
       acquiredAt: '2026-11-21T00:00:00Z',
       assignedTo: null,
     });
+  });
+
+  it('keeps every phone in saved order (Phone, Alt Phone 1, ...) with its line type, not in database order', () => {
+    const record = toLandRecord({
+      ...base,
+      property_phones: [
+        { position: 3, phone_numbers: { phone_number: '2565550003', line_type: 'Mobile' } },
+        { position: 1, phone_numbers: { phone_number: '2565550001', line_type: 'Landline' } },
+        { position: 2, phone_numbers: { phone_number: '2565550002', line_type: null } },
+      ],
+      property_owners: [{ phone_numbers: ['2565550002', '2565550009'] }],
+    });
+    expect(record.phone).toBe('2565550001');
+    expect(record.phoneList).toEqual([
+      { number: '2565550001', lineType: 'Landline' },
+      { number: '2565550002', lineType: null },
+      { number: '2565550003', lineType: 'Mobile' },
+      { number: '2565550009', lineType: null },
+    ]);
   });
 
   it('falls back to the internal id when there is no APN and to an empty phone when there is none', () => {

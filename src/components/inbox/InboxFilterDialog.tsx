@@ -8,13 +8,17 @@ interface InboxFilterDialogProps {
   value: InboxFilters;
   labelOptions: string[];
   areaCodeOptions: string[];
+  /** Property states that exist in the database. */
+  stateOptions?: string[];
+  /** SmarterContact accounts the user may filter by. Empty hides the section (e.g. one account chosen in the header). */
+  accountOptions?: { id: string; label: string }[];
   onApply: (next: InboxFilters) => void;
   onClose: () => void;
 }
 
 const NOT_SHARED = 'SmarterContact does not share this through the connector yet.';
 
-type SectionKey = 'labels' | 'responseDate' | 'areaCode' | 'property' | 'campaigns' | 'groups';
+type SectionKey = 'account' | 'state' | 'labels' | 'responseDate' | 'areaCode' | 'property' | 'campaigns' | 'groups';
 
 // A collapsible section with a chevron, as in SmarterContact.
 function Accordion({
@@ -85,9 +89,11 @@ function UnavailableToggle({ label }: { label: string }) {
 
 // The "Filter contacts" dialog. Choices are kept in a draft until Apply, so closing without applying changes nothing.
 // The parent mounts it only while it is open, so each opening starts from the applied filters.
-export function InboxFilterDialog({ value, labelOptions, areaCodeOptions, onApply, onClose }: InboxFilterDialogProps) {
+export function InboxFilterDialog({ value, labelOptions, areaCodeOptions, stateOptions = [], accountOptions = [], onApply, onClose }: InboxFilterDialogProps) {
   const [draft, setDraft] = useState<InboxFilters>(value);
   const [open, setOpen] = useState<Record<SectionKey, boolean>>({
+    account: value.accountIds.length > 0,
+    state: value.states.length > 0,
     labels: true,
     responseDate: true,
     areaCode: false,
@@ -127,6 +133,40 @@ export function InboxFilterDialog({ value, labelOptions, areaCodeOptions, onAppl
         </div>
 
         <div className="flex-1 overflow-y-auto px-6">
+          {accountOptions.length > 1 && (
+            <Accordion title="SmarterContact account" open={open.account} onToggle={() => toggle('account')}>
+              <div className="flex flex-wrap gap-2">
+                {accountOptions.map((a) => {
+                  const on = draft.accountIds.includes(a.id);
+                  return (
+                    <button
+                      key={a.id}
+                      type="button"
+                      aria-pressed={on}
+                      onClick={() => set('accountIds', on ? draft.accountIds.filter((x) => x !== a.id) : [...draft.accountIds, a.id])}
+                      className={`h-8 rounded-full border px-3 text-sm ${on ? 'border-primary bg-primary text-primary-foreground' : 'border-border hover:bg-accent'}`}
+                    >
+                      {a.label}
+                    </button>
+                  );
+                })}
+              </div>
+              <p className="text-xs text-muted-foreground">None selected shows every account.</p>
+            </Accordion>
+          )}
+
+          <Accordion title="Property state" open={open.state} onToggle={() => toggle('state')}>
+            <SearchableMultiSelect
+              ariaLabel="Property state"
+              placeholder="Select state"
+              options={stateOptions}
+              value={draft.states}
+              onChange={(v) => set('states', v)}
+              searchIcon
+            />
+            <p className="text-xs text-muted-foreground">The state of the matched property. Conversations not matched to a property are hidden while a state is chosen.</p>
+          </Accordion>
+
           <Accordion title="Labels" open={open.labels} onToggle={() => toggle('labels')}>
             <div className="space-y-4 rounded-xl bg-accent/40 p-4">
               <div className="space-y-2">
@@ -154,7 +194,7 @@ export function InboxFilterDialog({ value, labelOptions, areaCodeOptions, onAppl
             </div>
           </Accordion>
 
-          <Accordion title="Response date" open={open.responseDate} onToggle={() => toggle('responseDate')}>
+          <Accordion title="Last message date" open={open.responseDate} onToggle={() => toggle('responseDate')}>
             <DateRangePicker
               from={draft.responseFrom}
               to={draft.responseTo}
@@ -231,6 +271,8 @@ export function InboxFilterDialog({ value, labelOptions, areaCodeOptions, onAppl
                 areaCodes: [],
                 propertyMatch: 'any',
                 minProperties: 0,
+                states: [],
+                accountIds: [],
               })
             }
           >

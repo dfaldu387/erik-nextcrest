@@ -11,6 +11,7 @@ const AREA_BY_PATH: [string, string][] = [
   ['/search-buy', 'Data Purchases and Import'],
   ['/skip-trace', 'Data Purchases and Import'],
   ['/import-export', 'Data Purchases and Import'],
+  ['/data-refresh', 'Data Purchases and Import'],
   ['/duplicates', 'Duplicate Checker'],
   ['/lists', 'Lists and exports'],
   ['/campaigns', 'Campaigns'],

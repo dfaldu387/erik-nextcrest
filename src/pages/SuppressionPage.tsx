@@ -1,9 +1,12 @@
 import { Download, Search } from 'lucide-react';
+import { useQuery } from '@tanstack/react-query';
 import { useMemo, useState } from 'react';
 import { DataTable } from '@/components/ui/DataTable';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { EmptyState, ErrorState } from '@/components/ui/States';
-import { useScopedRecords } from '@/hooks/useNextCrestData';
+import { useAccountScope } from '@/lib/accountScope';
+import { DASHBOARD_STALE_MS } from '@/lib/queryClient';
+import { exportProperties } from '@/services/nextcrestData';
 import type { LandRecord, MarketingStatus } from '@/data/types';
 import { downloadCsv, toCsv } from '@/lib/csv';
 import { daysSince, formatDate } from '@/lib/format';
@@ -18,15 +21,20 @@ interface SuppressionPageProps {
 const NOT_RECORDED = 'Not recorded';
 
 export function SuppressionPage({ status, title, description, note }: SuppressionPageProps) {
-  const { data, isPending, isError, refetch } = useScopedRecords();
+  // Only the records with this status are read, filtered in the database (export_properties_page, migration 085).
+  // This page used to download every property into the browser just to keep the few opted-out / wrong-number ones.
+  const { accountId } = useAccountScope();
+  const { data, isPending, isError, refetch } = useQuery({
+    queryKey: ['suppression-records', status, accountId],
+    queryFn: () => exportProperties({ search: '', status, state: '', county: '', zips: [], accountId }),
+    staleTime: DASHBOARD_STALE_MS,
+  });
   const [search, setSearch] = useState('');
 
   const rows = useMemo(() => {
     const term = search.trim().toLowerCase();
-    return (data?.data ?? [])
-      .filter((r) => r.status === status)
-      .filter((r) => !term || [r.ownerName, r.apn, r.county, r.phone].some((v) => v.toLowerCase().includes(term)));
-  }, [data, status, search]);
+    return (data ?? []).filter((r) => !term || [r.ownerName, r.apn, r.county, r.phone].some((v) => v.toLowerCase().includes(term)));
+  }, [data, search]);
 
   const exportRows = () => {
     const stamp = new Date().toISOString().slice(0, 10);

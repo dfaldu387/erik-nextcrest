@@ -1,8 +1,10 @@
 // SmarterContact webhook receiver, as a Supabase Edge Function.
 //
 // Deploy: supabase functions deploy smartercontact-webhook --no-verify-jwt
-// Secret:  supabase secrets set SMARTERCONTACT_WEBHOOK_SECRET=whsec_...
-// URL:     https://<project-ref>.supabase.co/functions/v1/smartercontact-webhook
+// Secret:  supabase secrets set SMARTERCONTACT_WEBHOOK_SECRET=whsec_...            (primary account)
+//          supabase secrets set SMARTERCONTACT_WEBHOOK_SECRET_<ACCOUNT_ID>=whsec_... (each other account, e.g. Z)
+// URL:     https://<project-ref>.supabase.co/functions/v1/smartercontact-webhook               (primary account)
+//          https://<project-ref>.supabase.co/functions/v1/smartercontact-webhook?account=<id>  (each other account)
 //
 // Each delivery is checked against its signature, stored once (repeats are acknowledged), and then applied:
 //   - an inbound reply updates the matching Inbox conversation and saves the message,
@@ -90,7 +92,23 @@ function parseEvent(body: Json) {
     reason: firstText(sources, ['reason']),
     messageId: firstText([data, body], ['message_id', 'messageId']) || eventId,
     receivedAt: firstText([data, body], ['created_at', 'createdAt', 'timestamp']) || new Date().toISOString(),
+    // The SmarterContact contact, when the payload carries it: the surest way to find the conversation.
+    contactId: firstText([data, contact], ['contact_id', 'contactId']) || text(contact.id),
   };
+}
+
+// Each SmarterContact account (Primary, Z, ...) points its webhook at this function with ?account=<NextCrest account id>,
+// e.g. .../smartercontact-webhook?account=acc-1a2b3c4d. Its signing secret is SMARTERCONTACT_WEBHOOK_SECRET_<ID> (id
+// upper-cased, non-alphanumerics as _), falling back to SMARTERCONTACT_WEBHOOK_SECRET. Without ?account the delivery
+// is treated as the primary account's.
+function accountFrom(url: URL): string {
+  const raw = (url.searchParams.get('account') ?? '').trim();
+  return /^[A-Za-z0-9_-]{1,64}$/.test(raw) ? raw : 'primary';
+}
+
+function secretFor(accountId: string): string {
+  const key = `SMARTERCONTACT_WEBHOOK_SECRET_${accountId.toUpperCase().replace(/[^A-Z0-9]/g, '_')}`;
+  return Deno.env.get(key) ?? Deno.env.get('SMARTERCONTACT_WEBHOOK_SECRET') ?? '';
 }
 
 function isOptOutReply(message: string): boolean {
@@ -119,7 +137,8 @@ function redact(body: Json): Json {
 Deno.serve(async (req) => {
   if (req.method !== 'POST') return send(405, { error: 'method not allowed' });
 
-  const secret = Deno.env.get('SMARTERCONTACT_WEBHOOK_SECRET') ?? '';
+  const accountId = accountFrom(new URL(req.url));
+  const secret = secretFor(accountId);
   const rawBody = await req.text();
   if (rawBody.length > 1_000_000) return send(413, { error: 'body too large' });
   if (!(await verifySignature(rawBody, req.headers.get('x-sc-signature'), secret))) {
@@ -140,15 +159,22 @@ Deno.serve(async (req) => {
     auth: { persistSession: false },
   });
 
-  // Store once. A repeat delivery hits the unique event id and is acknowledged without being applied again.
+  // Store once. A repeat delivery of an event that was already applied is acknowledged without being applied again.
+  // A repeat of an event that failed (or never finished) is applied again: that is how SmarterContact's retry recovers it.
+  let eventRowId: string;
   const stored = await db
     .from('webhook_events')
     .insert({ event_id: event.eventId, event_type: event.eventType, payload: redact(body), status: 'received' })
     .select('id')
     .single();
   if (stored.error) {
-    if (stored.error.code === '23505') return send(200, { status: 'duplicate' });
-    return send(500, { error: 'could not store the event' });
+    if (stored.error.code !== '23505') return send(500, { error: 'could not store the event' });
+    const earlier = await db.from('webhook_events').select('id,status').eq('event_id', event.eventId).maybeSingle();
+    if (earlier.error || !earlier.data) return send(500, { error: 'could not read the stored event' });
+    if (earlier.data.status === 'processed' || earlier.data.status === 'ignored') return send(200, { status: 'duplicate' });
+    eventRowId = earlier.data.id as string;
+  } else {
+    eventRowId = stored.data.id as string;
   }
 
   const type = event.eventType.toLowerCase();
@@ -157,27 +183,66 @@ Deno.serve(async (req) => {
     const phone = event.phone;
     if (type.includes('delivery_status')) {
       action = 'delivery';
+    } else if (type.includes('opt_out') || type.includes('optout') || type.includes('unsubscribe')) {
+      // A dedicated opt-out event (no reply text needed).
+      action = 'opt_out';
+      if (phone) await recordOptOut(db, phone, event.eventId, accountId, event.contactId);
     } else if (type.startsWith('message.received') || /reply|received/.test(type)) {
       if (phone && isOptOutReply(event.text)) {
         action = 'opt_out';
-        await recordOptOut(db, phone, event.eventId);
+        await recordOptOut(db, phone, event.eventId, accountId, event.contactId);
       } else {
         action = 'reply';
-        if (phone) await applyReply(db, event, phone);
+        if (phone) action = await applyReply(db, event, phone, accountId);
       }
     }
-    await db.from('webhook_events').update({ status: action === 'ignore' ? 'ignored' : 'processed', note: action }).eq('id', stored.data.id);
+    await db.from('webhook_events').update({ status: action === 'ignore' ? 'ignored' : 'processed', note: `${action} (${accountId})` }).eq('id', eventRowId);
     return send(200, { status: action });
   } catch (error) {
     const note = error instanceof Error ? error.message : 'processing failed';
-    await db.from('webhook_events').update({ status: 'failed', note }).eq('id', stored.data.id);
-    // A 500 makes Smarter Contact retry the delivery. The event is stored as failed and is retried.
+    await db.from('webhook_events').update({ status: 'failed', note }).eq('id', eventRowId);
+    // A 500 makes SmarterContact retry the delivery. The event is stored as failed, so the retry applies it again.
     return send(500, { error: 'processing failed' });
   }
 });
 
-// A stop reply: the number is marked opted out, and the property (if matched) follows.
-async function recordOptOut(db: SupabaseClient, phone: string, eventId: string) {
+type ConversationMatch = { contactId: string } | { ambiguous: true } | null;
+
+// The Inbox conversation an event belongs to: by SmarterContact contact id when the payload has it, otherwise by phone
+// within the delivering account. When the same phone has conversations in several accounts and the account is not
+// certain, no conversation is picked, so replies from one account are never written into another account's conversation.
+async function findConversation(db: SupabaseClient, phone: string, accountId: string, contactId: string): Promise<ConversationMatch> {
+  if (contactId) {
+    const byId = await db.from('smartercontact_conversations').select('contact_id,account_id').eq('contact_id', contactId).maybeSingle();
+    if (byId.error) throw new Error(`conversation lookup failed: ${byId.error.message}`);
+    if (byId.data) return { contactId: byId.data.contact_id as string };
+  }
+  const byPhone = await db.from('smartercontact_conversations').select('contact_id,account_id').eq('phone', phone).limit(20);
+  if (byPhone.error) throw new Error(`conversation lookup failed: ${byPhone.error.message}`);
+  const rows = (byPhone.data ?? []) as { contact_id: string; account_id: string }[];
+  const inAccount = rows.filter((r) => r.account_id === accountId);
+  if (inAccount.length === 1) return { contactId: inAccount[0].contact_id };
+  if (inAccount.length > 1) return { ambiguous: true };
+  return rows.length === 0 ? null : { ambiguous: true };
+}
+
+// A stop reply: the number is marked opted out, and the conversation is moved to Opted out at once, so nobody can reply
+// to it from NextCrest before the next folder sync.
+async function recordOptOut(db: SupabaseClient, phone: string, eventId: string, accountId: string, contactId: string) {
+  await saveOptOut(db, phone, eventId);
+  const match = await findConversation(db, phone, accountId, contactId);
+  if (match && 'contactId' in match) {
+    const row = await db.from('smartercontact_conversations').select('folders').eq('contact_id', match.contactId).maybeSingle();
+    if (row.error) throw new Error(`conversation could not be read: ${row.error.message}`);
+    const folders = (row.data?.folders as string[] | null) ?? [];
+    if (!folders.includes('opted_out')) {
+      const updated = await db.from('smartercontact_conversations').update({ folders: [...folders, 'opted_out'] }).eq('contact_id', match.contactId);
+      if (updated.error) throw new Error(`conversation could not be marked opted out: ${updated.error.message}`);
+    }
+  }
+}
+
+async function saveOptOut(db: SupabaseClient, phone: string, eventId: string) {
   const upsert = await db.from('phone_numbers').upsert({ phone_number: phone }, { onConflict: 'phone_number', ignoreDuplicates: true });
   if (upsert.error) throw new Error(`phone number could not be saved: ${upsert.error.message}`);
   const found = await db.from('phone_numbers').select('id').eq('phone_number', phone).single();
@@ -189,18 +254,14 @@ async function recordOptOut(db: SupabaseClient, phone: string, eventId: string) 
   if (suppressed.error) throw new Error(`opt-out could not be saved: ${suppressed.error.message}`);
 }
 
-// An inbound reply: the Inbox conversation for that phone number gets the reply as its latest message.
-async function applyReply(db: SupabaseClient, event: NonNullable<ReturnType<typeof parseEvent>>, phone: string) {
-  const conversation = await db
-    .from('smartercontact_conversations')
-    .select('contact_id')
-    .eq('phone', phone)
-    .limit(1)
-    .maybeSingle();
-  if (conversation.error) throw new Error(`conversation lookup failed: ${conversation.error.message}`);
-  if (!conversation.data) return; // not in the Inbox yet; the next inbox sync will add it
+// An inbound reply: the Inbox conversation for that phone number (in the delivering account) gets the reply as its latest
+// message. Returns the action recorded on the event.
+async function applyReply(db: SupabaseClient, event: NonNullable<ReturnType<typeof parseEvent>>, phone: string, accountId: string): Promise<string> {
+  const match = await findConversation(db, phone, accountId, event.contactId);
+  if (!match) return 'reply_not_in_inbox_yet'; // the next inbox sync adds the conversation with this message
+  if ('ambiguous' in match) return 'reply_account_unclear'; // left to the inbox sync, which reads each account separately
 
-  const contactId = conversation.data.contact_id as string;
+  const contactId = match.contactId;
   const content = event.text || '';
   const message = await db.from('smartercontact_messages').upsert(
     {
@@ -210,7 +271,7 @@ async function applyReply(db: SupabaseClient, event: NonNullable<ReturnType<type
       type: 'sms',
       content,
       status: null,
-      source: 'campaign',
+      source: null, // an inbound reply; not a campaign send
       from_number: phone,
       to_number: null,
       attachment_count: 0,
@@ -225,4 +286,5 @@ async function applyReply(db: SupabaseClient, event: NonNullable<ReturnType<type
     .update({ last_message: content.slice(0, 500), last_message_at: event.receivedAt, last_direction: 'incoming', updated_at: new Date().toISOString() })
     .eq('contact_id', contactId);
   if (updated.error) throw new Error(`conversation could not be updated: ${updated.error.message}`);
+  return 'reply';
 }

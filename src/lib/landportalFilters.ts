@@ -1,4 +1,5 @@
 // Turns the filter panel's choices into a Land Portal filter request. Pure functions, so they can be tested offline.
+import { polygonFilter, type LngLat } from './mapArea';
 // Filter keys and value shapes come from the Land Portal API: /filter-data/filters-list and /filter-data/filter-values.
 
 export const STATE_CODES: Record<string, string> = {
@@ -26,6 +27,46 @@ export interface PanelFilters {
   landUseCodes: string[];
   acres: Range;
   lotSqft: Range;
+  /** Owner-occupancy codes from /filter-data/filters/owneroccupied/values (a dictionary filter, like vacantflag). */
+  ownerOccupied?: string[];
+  /** "Is not" instead of "Is" for the city, ZIP and land-use lists (comparison is_not, checked against the live API). */
+  citiesNot?: boolean;
+  zipsNot?: boolean;
+  landUseNot?: boolean;
+  /**
+   * "Residential properties" (Land Portal: "properties with residential Standardized Land Use codes"): the 1000-series
+   * land-use codes. residentialCodes is that list, read from Land Portal's land-use values.
+   */
+  residential?: boolean;
+  residentialCodes?: string[];
+  /** "Vacant structures": every vacancy source unless vacantSources narrows it. allVacancyCodes is Land Portal's list. */
+  vacantStructures?: boolean;
+  allVacancyCodes?: string[];
+  /** A search area drawn on the map: corners as [longitude, latitude]. Sent as Land Portal's polygon filter. */
+  area?: LngLat[];
+}
+
+/** The residential land-use codes: Land Portal's standardized codes 1000-1999 ("Residential (General)" ... "SFR (Assumed)"). */
+export function residentialLandUseCodes(codes: string[]): string[] {
+  return codes.filter((c) => /^1\d{3}$/.test(c)).sort();
+}
+
+/**
+ * The land-use filter from the "Residential properties" box and the Land use field (Is / Is not), as one request.
+ * Residential alone sends the residential codes; Land use alone sends its codes with its comparison; both together send
+ * the residential codes narrowed by the Land use choice (kept with "Is", removed with "Is not").
+ * Returns null when nothing is chosen, and an empty list when the two choices leave no code at all.
+ */
+export function landUseRequest(input: Pick<PanelFilters, 'residential' | 'residentialCodes' | 'landUseCodes' | 'landUseNot'>): { comparison: 'is' | 'is_not'; value: string[] } | null {
+  const residential = input.residential ? (input.residentialCodes ?? []) : null;
+  const chosen = input.landUseCodes;
+  if (residential && residential.length > 0) {
+    if (chosen.length === 0) return { comparison: 'is', value: residential };
+    const picked = new Set(chosen);
+    return { comparison: 'is', value: residential.filter((c) => (input.landUseNot ? !picked.has(c) : picked.has(c))) };
+  }
+  if (chosen.length > 0) return { comparison: input.landUseNot ? 'is_not' : 'is', value: chosen };
+  return null;
 }
 
 export const EMPTY_FILTERS: PanelFilters = {
@@ -60,26 +101,38 @@ export function rangeFilter(range: Range): Record<string, unknown> | null {
 }
 
 export function buildSearchFilters(input: PanelFilters): Record<string, unknown> {
-  if (input.fips.length === 0) {
-    throw new Error('Choose at least one county before searching.');
+  // Land Portal needs a place: counties, a drawn area, or both (the area then narrows the counties).
+  const area = input.area ? polygonFilter(input.area) : null;
+  if (input.fips.length === 0 && !area) {
+    throw new Error('Choose at least one county, or draw an area on the map, before searching.');
   }
-  const filters: Record<string, unknown> = {
-    fips: { operator: 'condition', comparison: 'is', value: input.fips },
-  };
+  const filters: Record<string, unknown> = {};
+  if (input.fips.length > 0) filters.fips = { operator: 'condition', comparison: 'is', value: input.fips };
+  if (area) filters.polygon = area;
+  const cmp = (not: boolean | undefined) => (not ? 'is_not' : 'is');
   if (input.cities.length > 0) {
-    filters.situscity = { operator: 'condition', comparison: 'is', value: input.cities.map((c) => c.toUpperCase()) };
+    filters.situscity = { operator: 'condition', comparison: cmp(input.citiesNot), value: input.cities.map((c) => c.toUpperCase()) };
   }
   if (input.zips.length > 0) {
-    filters.situszip5 = { operator: 'condition', comparison: 'is', value: input.zips };
+    filters.situszip5 = { operator: 'condition', comparison: cmp(input.zipsNot), value: input.zips };
   }
   if (input.vacantLots) {
     filters.vacant = { operator: 'boolean', value: true };
   }
-  if (input.vacantSources.length > 0) {
-    filters.vacantflag = { operator: 'condition', comparison: 'is', value: input.vacantSources };
+  // Vacant structures: the sources picked, or every source when the box is ticked without narrowing it.
+  const vacancy = input.vacantSources.length > 0 ? input.vacantSources : input.vacantStructures ? (input.allVacancyCodes ?? []) : [];
+  if (vacancy.length > 0) {
+    filters.vacantflag = { operator: 'condition', comparison: 'is', value: vacancy };
   }
-  if (input.landUseCodes.length > 0) {
-    filters.landusecode = { operator: 'condition', comparison: 'is', value: input.landUseCodes };
+  const landUse = landUseRequest(input);
+  if (landUse) {
+    if (landUse.value.length === 0) {
+      throw new Error('Residential properties and the Land use choice leave no land-use code to search. Change one of them.');
+    }
+    filters.landusecode = { operator: 'condition', comparison: landUse.comparison, value: landUse.value };
+  }
+  if (input.ownerOccupied && input.ownerOccupied.length > 0) {
+    filters.owneroccupied = { operator: 'condition', comparison: 'is', value: input.ownerOccupied };
   }
   const acres = rangeFilter(input.acres);
   if (acres) filters.lotsizeacres = acres;
@@ -161,7 +214,13 @@ export function landUseGroups(raw: unknown): { category: string; codes: { code: 
 
 // Reads vacancy sources from /filter-data/filter-values?filter=vacantflag. Shape: { "vacantflag": { "B": "Bank Owned" } }.
 export function vacancySources(raw: unknown): { code: string; label: string }[] {
-  const map = raw && typeof raw === 'object' ? ((raw as Record<string, unknown>).vacantflag as Record<string, unknown> | undefined) : undefined;
+  return dictionaryValues(raw, 'vacantflag');
+}
+
+// Reads the code -> label values of any dictionary filter (vacantflag, owneroccupied, ...).
+// Shape: { "<key>": { "<code>": "<label>" } }. Returns them sorted by label.
+export function dictionaryValues(raw: unknown, key: string): { code: string; label: string }[] {
+  const map = raw && typeof raw === 'object' ? ((raw as Record<string, unknown>)[key] as Record<string, unknown> | undefined) : undefined;
   if (!map || typeof map !== 'object') return [];
   return Object.entries(map)
     .filter((entry): entry is [string, string] => typeof entry[1] === 'string')

@@ -38,20 +38,28 @@ describe('owner and address matching on import', () => {
     expect(batchOwnerKeys([file]).sort()).toEqual(['NOBODY HERE|ELSEWHERE RD|GA|30301', 'SMITH JOHN|PO BOX 112|GA|30301'].sort());
   });
 
-  it('flags a new parcel whose owner and address match a different stored parcel', () => {
+  it('saves a new parcel whose owner already has a DIFFERENT parcel, noting the other parcel', () => {
+    // An owner with several parcels is normal; a different APN is a different parcel and must be saved.
     const stored: OwnerMatches = new Map([['SMITH JOHN|PO BOX 112|GA|30301', { apn: '99-00-11', state: 'GA', county: 'Rusk' }]]);
     const rows = reviewBatch([file], noneOwned, stored);
-    expect(rows[0].status).toBe('review');
+    expect(rows[0].status).toBe('new');
     expect(rows[0].reason).toContain('99-00-11');
-    expect(rows[1].status).toBe('review');
+    expect(rows[0].sameOwnerParcel).toEqual({ apn: '99-00-11', state: 'GA', county: 'Rusk' });
+    expect(rows[1].status).toBe('new');
     expect(rows[2].status).toBe('new');
+    expect(rows[2].sameOwnerParcel).toBeUndefined();
   });
 
-  it('keeps a parcel that is already stored as owned, not review', () => {
+  it('keeps a parcel that is already stored as owned; the owner’s other parcels stay new', () => {
     const stored: OwnerMatches = new Map([['SMITH JOHN|PO BOX 112|GA|30301', { apn: '11-22-33', state: 'GA', county: 'Hardee' }]]);
     const rows = reviewBatch([file], noneOwned, stored);
     expect(rows[0].status).toBe('owned');
-    expect(rows[1].status).toBe('review');
+    expect(rows[1].status).toBe('new');
+  });
+
+  it('never sets a parcel aside for review because of its owner (those rows were never saved)', () => {
+    const stored: OwnerMatches = new Map([['SMITH JOHN|PO BOX 112|GA|30301', { apn: '99-00-11', state: 'GA', county: 'Rusk' }]]);
+    expect(reviewBatch([file], noneOwned, stored).some((r) => r.status === 'review')).toBe(false);
   });
 
   it('leaves rows with no owner match as new', () => {

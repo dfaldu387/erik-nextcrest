@@ -545,6 +545,70 @@ async function messagesBatch(accountId: string, count: number, deadline: number)
 
 // ---------- the cron cycle ----------
 
+// Conversation matching, in parts (sc_match_conversations_part, migration 082) instead of one statement over every
+// conversation. A pass starts every MATCH_REFRESH_MS; each cycle works on it until its deadline and saves where it got to,
+// so the next cycle carries on. Responders are marked once a pass is complete. The single-statement rebuild
+// (sc_match_conversations) rewrote every row at once and could hold the database for minutes.
+const MATCH_PART_SIZE = 500;
+async function matchingStep(deadline: number): Promise<Record<string, unknown>> {
+  type Pass = { startedAt: string; after: string | null; done: boolean };
+  let pass = await getState<Pass>('match_pass');
+  const due = !pass || (pass.done && Date.now() - new Date(pass.startedAt).getTime() > MATCH_REFRESH_MS);
+  if (due) pass = { startedAt: new Date().toISOString(), after: null, done: false };
+  if (!pass || pass.done) return { state: 'waiting' };
+
+  let parts = 0;
+  while (Date.now() < deadline - 5_000) {
+    const { data, error } = await db.rpc('sc_match_conversations_part', { p_after: pass.after, p_limit: MATCH_PART_SIZE });
+    if (error) {
+      await setState('match_pass', pass);
+      throw new Error(error.message);
+    }
+    parts += 1;
+    if (!data) {
+      pass.done = true;
+      break;
+    }
+    pass.after = data as string;
+  }
+  await setState('match_pass', pass);
+  if (!pass.done) return { state: 'in_progress', parts, after: pass.after };
+
+  const { data: responders, error: responderError } = await db.rpc('sc_mark_responders');
+  if (responderError) throw new Error(responderError.message);
+  await setState('matched_at', new Date().toISOString());
+  return { state: 'complete', parts, respondersMarked: responders };
+}
+
+// Guards for the every-minute schedule. A cycle can take up to ~2 minutes, and when the database is slow every cycle takes
+// longer, so without these the cycles pile up on top of each other and keep a struggling database down.
+const CYCLE_LEASE_MS = 170_000; // longer than the longest cycle (CYCLE_TIME_LIMIT_MS + the final steps)
+const DB_BUSY_MS = 3_000; // a ping slower than this means the database is struggling: skip this minute
+
+async function guardedCycle(): Promise<Record<string, unknown>> {
+  // Kill switch: set the secret SC_SYNC_PAUSED=1 to stop the schedule from touching the database at all.
+  if (/^(1|true|yes)$/i.test(Deno.env.get('SC_SYNC_PAUSED') ?? '')) return { skipped: 'paused (SC_SYNC_PAUSED)' };
+
+  const pingStart = Date.now();
+  const ping = await Promise.race([
+    // A one-row read of the sync's own table (db_ping is not granted to the service role).
+    Promise.resolve(db.from('sc_sync_state').select('key').limit(1)).then((r) => (r.error ? 'error' : 'ok')),
+    new Promise<string>((resolve) => setTimeout(() => resolve('slow'), DB_BUSY_MS)),
+  ]).catch(() => 'error');
+  if (ping !== 'ok') return { skipped: `database ${ping === 'slow' ? 'slow' : 'not answering'} (${Date.now() - pingStart} ms), cycle skipped` };
+
+  const lease = await getState<{ at: string | null }>('cycle_lease');
+  if (lease?.at && Date.now() - new Date(lease.at).getTime() < CYCLE_LEASE_MS) {
+    return { skipped: 'previous cycle still running' };
+  }
+  await setState('cycle_lease', { at: new Date().toISOString() });
+  try {
+    return await runCycle();
+  } finally {
+    await setState('cycle_lease', { at: null }).catch(() => undefined);
+  }
+}
+
 async function runCycle(): Promise<Record<string, unknown>> {
   const started = Date.now();
   const deadline = started + CYCLE_TIME_LIMIT_MS;
@@ -628,18 +692,7 @@ async function runCycle(): Promise<Record<string, unknown>> {
   summary.labels = labels;
   summary.messages = messages;
   try {
-    const matchedAt = await getState<string>('matched_at');
-    if (!matchedAt || Date.now() - new Date(matchedAt).getTime() > MATCH_REFRESH_MS) {
-      await setState('matched_at', new Date().toISOString());
-      const { data: matched, error: matchError } = await db.rpc('sc_match_conversations');
-      if (matchError) throw new Error(matchError.message);
-      summary.matchedConversations = matched;
-      const { data: responders, error: responderError } = await db.rpc('sc_mark_responders');
-      if (responderError) throw new Error(responderError.message);
-      summary.respondersMarked = responders;
-    } else {
-      summary.matching = 'waiting';
-    }
+    summary.matching = await matchingStep(deadline);
   } catch (error) {
     summary.matchError = errorText(error);
   }
@@ -888,7 +941,7 @@ Deno.serve(async (req) => {
 
   const cronHeader = req.headers.get('x-cron-secret') ?? '';
   if (CRON_SECRET && cronHeader === CRON_SECRET) {
-    return json(200, await runCycle());
+    return json(200, await guardedCycle());
   }
 
   const token = (req.headers.get('Authorization') ?? '').replace(/^Bearer\s+/i, '');
