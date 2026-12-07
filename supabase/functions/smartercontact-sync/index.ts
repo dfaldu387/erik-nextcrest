@@ -45,7 +45,7 @@ const TOKEN_MARGIN_MS = 60_000;
 const FOLDER_REFRESH_MS = 60 * 60_000; // Opted out and Deleted are re-listed this often
 // The conversation matching rebuilds the whole link table and rewrites every conversation row. Running it every minute
 // used up the database's disk IO budget, so the cycle runs it this often. The app still runs it after each import.
-const MATCH_REFRESH_MS = 15 * 60_000;
+const MATCH_REFRESH_MS = 24 * 60 * 60_000; // one matching pass a day: each pass reads every property, so frequent passes cost disk IO
 const CYCLE_TIME_LIMIT_MS = 100_000; // the function is stopped at 150 s of idle time; stop batches well before
 
 const CORS_HEADERS = { 'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': 'authorization, x-client-info, apikey, content-type, x-cron-secret', 'Access-Control-Allow-Methods': 'POST, OPTIONS' };

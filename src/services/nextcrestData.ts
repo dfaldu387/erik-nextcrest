@@ -10,7 +10,7 @@ import {
   toLandRecord,
   toLandRecordFromSearch,
 } from '@/lib/propertyRecords';
-import { buildMarkets, marketLabel } from '@/lib/metrics';
+import { marketLabel } from '@/lib/metrics';
 import { normalizePhone } from '@/lib/campaignExport';
 import { DEFAULT_FOLLOW_UP_RULES, getFollowUpRules, setFollowUpRules, type FollowUpRules } from '@/lib/followUp';
 import { buildResumePhones, chunk, type PropertyInsert } from '@/lib/importCommit';
@@ -261,6 +261,47 @@ export async function getPropertyLabels(propertyIds: string[]): Promise<Record<s
   return out;
 }
 
+// SmarterContact account ids of the given properties: the account stored on the property (migration 093), plus any
+// account whose conversations are linked to it.
+export async function getPropertyAccounts(propertyIds: string[]): Promise<Record<string, string[]>> {
+  const out: Record<string, string[]> = {};
+  if (!supabase || propertyIds.length === 0) return out;
+  const client = supabase;
+
+  for (const part of chunked(propertyIds, 100)) {
+    const { data, error } = await client.from('properties').select('id,account_id').in('id', part);
+    if (error) throw new Error(`Could not load property accounts: ${error.message}`);
+    for (const row of (data ?? []) as { id: string; account_id: string | null }[]) {
+      if (row.account_id) out[row.id] = [row.account_id];
+    }
+  }
+
+  const links: { property_id: string; contact_id: string }[] = [];
+  for (const part of chunked(propertyIds, 100)) {
+    const { data, error } = await client.from('sc_conversation_properties').select('property_id,contact_id').in('property_id', part);
+    if (error) throw new Error(`Could not load property accounts: ${error.message}`);
+    links.push(...((data ?? []) as { property_id: string; contact_id: string }[]));
+  }
+
+  const accountByContact = new Map<string, string>();
+  const contactIds = [...new Set(links.map((l) => l.contact_id))];
+  for (const part of chunked(contactIds, 100)) {
+    const { data, error } = await client.from('smartercontact_conversations').select('contact_id,account_id').in('contact_id', part);
+    if (error) throw new Error(`Could not load property accounts: ${error.message}`);
+    for (const row of (data ?? []) as { contact_id: string; account_id: string | null }[]) {
+      if (row.account_id) accountByContact.set(row.contact_id, row.account_id);
+    }
+  }
+
+  for (const link of links) {
+    const account = accountByContact.get(link.contact_id);
+    if (!account) continue;
+    out[link.property_id] = [...new Set([...(out[link.property_id] ?? []), account])].sort();
+  }
+  for (const id of Object.keys(out)) out[id] = [...new Set(out[id])].sort();
+  return out;
+}
+
 const EXPORT_PAGE_SIZE = 1000;
 
 /**
@@ -323,9 +364,49 @@ export async function getAccountPropertyIds(accountId: string): Promise<Set<stri
   return ids;
 }
 
+// One row per county from get_market_summary() (migration 095). The figures are the same as buildMarkets() in
+// src/lib/metrics.ts; the database does the counting, so the page does not download every property.
+interface MarketSummaryRow {
+  state: string;
+  county: string;
+  record_count: number;
+  acres_min: number;
+  acres_max: number;
+  purchased_at: string;
+  total_contacts: number | string;
+  contacted_count: number;
+  responded_count: number;
+  since_contact_count: number;
+  max_days_in_window: number | null;
+}
+
 export async function getMarkets(): Promise<DataResult<Market[]>> {
-  const records = await loadRecords();
-  return wrap(buildMarkets(records), supabase ? 'supabase' : 'none');
+  if (!supabase) return wrap([], 'none');
+  const { data, error } = await supabase.rpc('get_market_summary');
+  if (error) throw new Error(`Could not load markets: ${error.message}`);
+  const now = Date.now();
+  const markets = ((data ?? []) as MarketSummaryRow[]).map((row): Market => {
+    const count = row.record_count;
+    const label = marketLabel(row.state, row.county, row.acres_min, row.acres_max, row.purchased_at, count);
+    // Same 90-day rule as buildMarkets(): no contact yet = 90; nothing inside the window = due now; else the gap.
+    const nextRehitDays =
+      row.since_contact_count === 0 ? 90 : row.max_days_in_window === null ? 0 : 90 - row.max_days_in_window;
+    return {
+      id: label.id,
+      name: label.name,
+      state: row.state,
+      county: row.county,
+      acreRange: `${row.acres_min}-${row.acres_max}ac`,
+      ownership: '10yr',
+      purchasedAt: row.purchased_at,
+      recordCount: count,
+      avgContacts: Math.round((Number(row.total_contacts) / count) * 10) / 10,
+      responseRate: row.contacted_count ? Math.round((row.responded_count / row.contacted_count) * 100) : 0,
+      contactedShare: Math.round((row.contacted_count / count) * 100),
+      nextRehitAt: new Date(now + nextRehitDays * 24 * 60 * 60 * 1000).toISOString(),
+    };
+  });
+  return wrap(markets, 'supabase');
 }
 
 export type PropertySort = 'apn' | 'owner' | 'county' | 'acres' | 'status' | 'times' | 'last';
@@ -1237,6 +1318,13 @@ async function savePhones(
 // Saves the new rows of one import, then their phone numbers. The batch row is created first, so every saved
 // property can point to it. Property rows are written in chunks; a failed chunk is counted and reported.
 // A phone error is reported separately and does not undo the properties already saved.
+// Brings the Skip Trace owner list up to date after an import or discard (migration 096). A failure here does not fail the
+// import: the rows are already saved, and the list catches up on the next refresh.
+async function refreshSkipOwnerList(client: SupabaseClient): Promise<void> {
+  const { error } = await client.rpc('refresh_skip_owner_base');
+  if (error) console.warn(`Skip Trace owner list was not refreshed: ${error.message}`);
+}
+
 export async function commitImport(args: {
   filename: string;
   purchaseDate: string;
@@ -1398,6 +1486,7 @@ export async function commitImport(args: {
     throw new Error(`Rows were saved, but the batch status could not be updated: ${finished.error.message}`);
   }
 
+  await refreshSkipOwnerList(client);
   stageLog('import total', commitStart, `${committed} saved, ${alreadyInDatabase} already in the database, ${failed} failed, ${ratePerSecond(committed + failed, performance.now() - commitStart)}`);
   return { batchId, committed, failed, alreadyInDatabase, firstError, phonesLinked, dncNumbers, phoneError, filesInFolder };
 }
@@ -1520,6 +1609,7 @@ export async function resumeImportBatch(args: {
     throw new Error(`The import was finished, but its record could not be updated: ${finished.error?.message ?? 'no permission'}`);
   }
 
+  await refreshSkipOwnerList(client);
   return { batchId, committed, failed: missing, firstError: note, phonesLinked, dncNumbers, phoneError, filesInFolder: fromFolder };
 }
 
@@ -1746,7 +1836,10 @@ export async function discardImportBatch(batchId: string): Promise<{ properties:
     if (error) throw new Error(`The import could not be discarded: ${error.message}`);
     const result = data as { properties_removed: number; batches_removed: number };
     properties += result.properties_removed;
-    if (result.batches_removed === 1) return { properties };
+    if (result.batches_removed === 1) {
+      await refreshSkipOwnerList(client);
+      return { properties };
+    }
   }
 }
 

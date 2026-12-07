@@ -6,6 +6,7 @@ import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { SearchableMultiSelect } from '@/components/ui/SearchableMultiSelect';
 import { normalizeZip } from '@/lib/zip';
 import { CardSkeleton, ErrorState } from '@/components/ui/States';
+import { PartialRecordsNotice } from '@/components/ui/PartialRecordsNotice';
 import { useScopedRecords, useSuppressedPhonesQuery } from '@/hooks/useNextCrestData';
 import { EXCLUSION_REASONS, SMARTERCONTACT_HEADERS, planCampaignExport, toSmarterContactRow } from '@/lib/campaignExport';
 import { freshExportPlan } from '@/lib/exportOptOuts';
@@ -21,7 +22,7 @@ import type { MarketingStatus } from '@/data/types';
 const inputClass = 'field w-full';
 
 export function Lists() {
-  const { data, isPending, isError, refetch } = useScopedRecords();
+  const { data, isPending, isError, refetch, partial, loadedCount } = useScopedRecords({ allowPartial: true });
   const [filters, setFilters] = useState<ListFilters>(emptyFilters);
   const [saved, setSaved] = useState<SavedList[]>(() => loadSavedLists());
   const [name, setName] = useState('');
@@ -118,6 +119,8 @@ export function Lists() {
         description="Filter the properties, check who is excluded and why, then export a campaign-ready file."
       />
 
+      {partial && <PartialRecordsNotice loaded={loadedCount} />}
+
       <div className="grid gap-6 xl:grid-cols-3">
         <section className="card space-y-4 p-5 xl:col-span-2" aria-labelledby="builder-heading">
           <h2 id="builder-heading" className="text-base font-semibold">
@@ -207,8 +210,8 @@ export function Lists() {
               {exportNote}
             </p>
           )}
-          <button type="button" className="btn-primary w-full" onClick={exportCsv} disabled={checkingOptOuts || suppressed.isPending || suppressed.isError || plan.included.length === 0}>
-            <Download size={16} aria-hidden="true" /> Export {formatCount(plan.included.length)} records
+          <button type="button" className="btn-primary w-full" onClick={exportCsv} disabled={partial || checkingOptOuts || suppressed.isPending || suppressed.isError || plan.included.length === 0}>
+            <Download size={16} aria-hidden="true" /> {partial ? 'Loading records…' : `Export ${formatCount(plan.included.length)} records`}
           </button>
         </section>
       </div>

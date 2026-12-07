@@ -9,7 +9,7 @@ import { SearchableMultiSelect } from '@/components/ui/SearchableMultiSelect';
 import { EmptyState, ErrorState } from '@/components/ui/States';
 import { StatusChip, statusConfig } from '@/components/ui/StatusChip';
 import { ExportDialog, type ExportColumn } from '@/components/ui/ExportDialog';
-import { usePropertiesQuery, usePropertyFilterOptionsQuery, usePropertyLabelsQuery, useInboxFilterOptionsQuery } from '@/hooks/useNextCrestData';
+import { usePropertiesQuery, usePropertyFilterOptionsQuery, usePropertyLabelsQuery, usePropertyAccountsQuery, useInboxFilterOptionsQuery } from '@/hooks/useNextCrestData';
 import { useAccountScope } from '@/lib/accountScope';
 import { downloadCsv, toCsv } from '@/lib/csv';
 import type { LandRecord, MarketingStatus } from '@/data/types';
@@ -128,7 +128,7 @@ export function Records() {
   const pageSize = PAGE_SIZES.includes(sizeParam) ? sizeParam : 25;
 
   const debouncedQ = useDebouncedValue(q, 300);
-  const { accountId } = useAccountScope();
+  const { accountId, accounts } = useAccountScope();
   const { data, isPending, isError, refetch } = usePropertiesQuery({
     search: debouncedQ,
     status,
@@ -171,6 +171,8 @@ export function Records() {
   const total = data?.total ?? 0;
   const labelsQuery = usePropertyLabelsQuery(rows.map((r) => r.id));
   const labelsByProperty = labelsQuery.data ?? {};
+  const accountsByProperty = usePropertyAccountsQuery(rows.map((r) => r.id)).data ?? {};
+  const accountName = (id: string) => accounts.find((a) => a.id === id)?.label ?? id;
   const labelOptions = useInboxFilterOptionsQuery();
   const [exportOpen, setExportOpen] = useState(false);
   const [exportBusy, setExportBusy] = useState(false);
@@ -369,6 +371,21 @@ export function Records() {
               },
               { key: 'acres', header: 'Acres', sortValue: (r) => r.acres, cell: (r) => formatAcres(r.acres), hideBelow: 'lg' },
               { key: 'status', header: 'Status', sortValue: (r) => r.status, cell: (r) => <StatusChip status={r.status} /> },
+              {
+                key: 'account',
+                header: 'Account',
+                cell: (r) => {
+                  const ids = accountsByProperty[r.id] ?? [];
+                  if (ids.length === 0) return <span className="text-muted-foreground">—</span>;
+                  return (
+                    <div className="flex flex-wrap gap-1">
+                      {ids.map((id) => (
+                        <span key={id} className="whitespace-nowrap rounded-full border border-border px-2 py-0.5 text-xs">{accountName(id)}</span>
+                      ))}
+                    </div>
+                  );
+                },
+              },
               {
                 key: 'labels',
                 header: 'Labels',

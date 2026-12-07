@@ -3,7 +3,8 @@ import { useMemo, useSyncExternalStore } from 'react';
 import { useAccountScope } from '@/lib/accountScope';
 import { DASHBOARD_STALE_MS } from '@/lib/queryClient';
 import { getTouchSummaryMap } from '@/services/followUpEngine';
-import { getAccountPropertyIds, getLeadGroups, getMarketingSplit, getPropertyFacts, getPropertyLabels, listConversationNotes } from '@/services/nextcrestData';
+import { getAccountPropertyIds, getLeadGroups, getMarketingSplit, getPropertyFacts, getPropertyAccounts,
+  getPropertyLabels, listConversationNotes } from '@/services/nextcrestData';
 import {
   getActivity,
   getDashboardSummary,
@@ -33,6 +34,17 @@ export function useRecordsQuery() {
 // The records loaded so far while the full list is still loading (see getRecordProgress).
 export function useRecordProgress() {
   return useSyncExternalStore(subscribeRecordProgress, getRecordProgress);
+}
+
+// SmarterContact account ids of the given properties. Used by the Properties table.
+export function usePropertyAccountsQuery(ids: string[]) {
+  const key = [...ids].sort().join(',');
+  return useQuery({
+    queryKey: ['property-accounts', key],
+    queryFn: () => getPropertyAccounts(ids),
+    enabled: ids.length > 0,
+    placeholderData: keepPreviousData,
+  });
 }
 
 // SmarterContact labels of the given properties (their linked conversations). Used by the Properties table.
