@@ -88,3 +88,50 @@
 [role="tablist"]::-webkit-scrollbar {
   display: none;
 }
+
+/* SweetAlert2 confirm dialogs (src/lib/confirmDialog.ts): follow the app theme and keep the title lines apart. */
+.swal2-container .swal2-popup {
+  padding: 2rem 2rem 1.75rem;
+  background: hsl(var(--card));
+  color: hsl(var(--card-foreground));
+  border: 1px solid hsl(var(--border));
+  border-radius: 0.75rem;
+  font-family: inherit;
+}
+.swal2-container .swal2-title {
+  color: hsl(var(--card-foreground));
+  font-size: 1.25rem;
+  font-weight: 600;
+  line-height: 1.35;
+  margin: 0 0 0.5rem;
+  padding: 0;
+}
+.swal2-container .swal2-html-container {
+  color: hsl(var(--muted-foreground));
+  font-size: 0.95rem;
+  line-height: 1.5;
+  margin: 0.5rem 0 0;
+}
+.swal2-container .swal2-icon {
+  margin: 0 auto 0.75rem;
+}
+.swal2-container .swal2-actions {
+  margin-top: 1.25rem;
+}
+.swal2-container .swal2-styled.swal2-confirm,
+.swal2-container .swal2-styled.swal2-cancel {
+  border-radius: 0.5rem;
+  font-size: 0.9rem;
+  padding: 0.5rem 1rem;
+}
+.swal2-container .swal2-styled.swal2-cancel {
+  background-color: hsl(var(--muted));
+  color: hsl(var(--card-foreground));
+}
+.swal2-container .swal2-icon.swal2-question {
+  border-color: hsl(var(--primary));
+  color: hsl(var(--primary));
+}
+.swal2-container .swal2-icon.swal2-question .swal2-icon-content {
+  color: hsl(var(--primary));
+}

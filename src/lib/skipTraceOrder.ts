@@ -89,7 +89,8 @@ export function buildSkipTraceOrder(candidates: SkipCandidate[], testMode: boole
   fields.custom_field_2 = 'nc_property_id';
 
   return {
-    request: { json_data, fields, test_mode: testMode },
+    // emails_trace is required by the Land Portal API; phone-only orders send false.
+    request: { json_data, fields, emails_trace: false, test_mode: testMode },
     owners: unique.map((c) => ({ owner_key: c.ownerKey, property_id: c.propertyId })),
   };
 }

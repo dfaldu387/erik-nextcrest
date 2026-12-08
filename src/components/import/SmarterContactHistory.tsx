@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { type Column, DataTable } from '@/components/ui/DataTable';
 import { Dropzone } from '@/components/ui/Dropzone';
 import { EmptyState, ErrorState } from '@/components/ui/States';
+import { confirmAction } from '@/lib/confirmDialog';
 import { formatCount, formatTime } from '@/lib/format';
 import { type ParsedHistory, parseSmarterContactHistory } from '@/lib/smartercontactHistory';
 import {
@@ -130,11 +131,16 @@ export function SmarterContactHistory() {
     setMessage(null);
   }
 
-  function confirmSave() {
+  async function confirmSave() {
     if (!staged || !preview) return;
-    const ok = window.confirm(
-      `Save the SmarterContact history from "${staged.filename}"?\n\n${formatCount(preview.rows_matched)} contacts will be linked to properties, and ${formatCount(preview.rows_review)} rows will be left for review. Matched properties move out of "Never marketed."`,
-    );
+    const ok = await confirmAction({
+      title: `Save the SmarterContact history from "${staged.filename}"?`,
+      lines: [
+        `${formatCount(preview.rows_matched)} contacts will be linked to properties, and ${formatCount(preview.rows_review)} rows will be left for review.`,
+        'Matched properties move out of "Never marketed."',
+      ],
+      confirmText: 'Save history',
+    });
     if (ok) save.mutate(staged);
   }
 

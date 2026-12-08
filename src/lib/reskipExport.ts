@@ -25,6 +25,9 @@ export const RESKIP_HEADERS = [
   'Last Skip Traced',
   'Last Skip Provider',
   'Wrong Numbers',
+  // The numbers marked wrong for this owner. Named "Wrong Phone", not "Phone", so the skip-trace importer rejects this
+  // file: its rows are not results and must not be added back as phone numbers.
+  'Wrong Phone',
 ] as const;
 
 export interface ReskipFile {
@@ -36,7 +39,8 @@ export interface ReskipFile {
 
 const day = (iso: string | null) => (iso ? iso.slice(0, 10) : '');
 
-export function buildReskipFile(records: RefreshRecord[]): ReskipFile {
+// wrongPhones: property id -> the numbers marked wrong on that property (see getWrongPhonesByProperty).
+export function buildReskipFile(records: RefreshRecord[], wrongPhones: ReadonlyMap<string, string[]> = new Map()): ReskipFile {
   const groups = new Map<string, RefreshRecord[]>();
   for (const r of records) {
     const key = r.ownerKey ? `k:${r.ownerKey}` : `p:${r.id}`;
@@ -65,6 +69,8 @@ export function buildReskipFile(records: RefreshRecord[]): ReskipFile {
       day(latest.lastSkipTracedAt),
       latest.lastSkipTraceProvider ?? '',
       String(Math.max(...list.map((r) => r.wrongNumberCount))),
+      // Every wrong number across this owner's parcels, once each.
+      [...new Set(list.flatMap((r) => wrongPhones.get(r.id) ?? []))].join('; '),
     ]);
   }
   return { headers: [...RESKIP_HEADERS], rows, owners: rows.length, parcels: records.length };

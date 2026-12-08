@@ -4,6 +4,7 @@ import { useState } from 'react';
 import { type Column, DataTable } from '@/components/ui/DataTable';
 import { Dropzone } from '@/components/ui/Dropzone';
 import { EmptyState, ErrorState } from '@/components/ui/States';
+import { confirmAction } from '@/lib/confirmDialog';
 import { formatCount, formatTime } from '@/lib/format';
 import { parseTags } from '@/lib/importCommit';
 import { PLATFORM_CHANNELS, type ParsedMarketingFile, parseMarketingFile } from '@/lib/marketingHistory';
@@ -157,11 +158,16 @@ export function MarketingPlatformHistory() {
     setMessage(null);
   }
 
-  function confirmSave() {
+  async function confirmSave() {
     if (!staged || !preview) return;
-    const ok = window.confirm(
-      `Save the ${platform.trim()} history from "${staged.filename}"?\n\n${formatCount(preview.rows_matched)} rows will be logged as outreach, and ${formatCount(preview.rows_review)} rows will be left for review. Matched properties move out of "Never marketed."`,
-    );
+    const ok = await confirmAction({
+      title: `Save the ${platform.trim()} history from "${staged.filename}"?`,
+      lines: [
+        `${formatCount(preview.rows_matched)} rows will be logged as outreach, and ${formatCount(preview.rows_review)} rows will be left for review.`,
+        'Matched properties move out of "Never marketed."',
+      ],
+      confirmText: 'Save history',
+    });
     if (ok) save.mutate(staged);
   }
 

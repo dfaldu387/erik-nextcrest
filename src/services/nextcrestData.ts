@@ -2753,3 +2753,43 @@ export async function getSkipTraceSyncByJob(): Promise<Map<string, 'loaded' | 's
   for (const r of (data ?? []) as { job_id: string; status: 'loaded' | 'skipped' | 'failed' }[]) out.set(r.job_id, r.status);
   return out;
 }
+
+// The numbers marked wrong_number for each property (property id -> numbers), for the re-skip export. Read-only.
+export async function getWrongPhonesByProperty(propertyIds: string[]): Promise<Map<string, string[]>> {
+  const out = new Map<string, string[]>();
+  if (!supabase || propertyIds.length === 0) return out;
+  const client = supabase;
+
+  const wrongPhoneIds = new Set<string>();
+  const pageSize = 1000;
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await client
+      .from('phone_suppressions')
+      .select('id,phone_number_id')
+      .eq('suppression_type', 'wrong_number')
+      .order('id', { ascending: true })
+      .range(from, from + pageSize - 1);
+    if (error) throw new Error(`The wrong numbers could not be loaded: ${error.message}`);
+    for (const row of (data ?? []) as { phone_number_id: string }[]) wrongPhoneIds.add(row.phone_number_id);
+    if ((data ?? []).length < pageSize) break;
+  }
+  if (wrongPhoneIds.size === 0) return out;
+
+  const chunk = 200;
+  for (let i = 0; i < propertyIds.length; i += chunk) {
+    const ids = propertyIds.slice(i, i + chunk);
+    const { data, error } = await client
+      .from('property_phones')
+      .select('property_id,phone_number_id,phone_numbers(phone_number)')
+      .in('property_id', ids);
+    if (error) throw new Error(`The phone numbers for the export could not be loaded: ${error.message}`);
+    for (const row of (data ?? []) as unknown as { property_id: string; phone_number_id: string; phone_numbers: { phone_number: string } | null }[]) {
+      const number = row.phone_numbers?.phone_number;
+      if (!number || !wrongPhoneIds.has(row.phone_number_id)) continue;
+      const list = out.get(row.property_id) ?? [];
+      if (!list.includes(number)) list.push(number);
+      out.set(row.property_id, list);
+    }
+  }
+  return out;
+}

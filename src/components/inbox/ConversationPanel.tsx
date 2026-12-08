@@ -360,11 +360,11 @@ export function ConversationPanel({ row, onClose }: { row: InboxRecord; onClose:
           {row.name ? initials(row.name, row.phone) : <User size={16} aria-hidden />}
         </div>
         <div className="min-w-0 flex-1">
-          <div className="flex items-center gap-1.5">
-            <span className="truncate font-semibold">{name}</span>
+          <div className="truncate font-semibold">{name}</div>
+          <div className="flex min-w-0 flex-wrap items-center gap-x-1.5 gap-y-0.5 text-xs text-muted-foreground">
+            <span className="whitespace-nowrap tabular-nums">{formatPhone(row.phone)}</span>
             <AccountBadge name={accountName(row.accountId, accounts)} />
           </div>
-          <div className="whitespace-nowrap text-xs tabular-nums text-muted-foreground">{formatPhone(row.phone)}</div>
         </div>
         <button
           type="button"

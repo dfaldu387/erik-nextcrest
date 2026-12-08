@@ -353,7 +353,8 @@ export interface SkipTraceOrderRequest {
   json_data: Array<Record<string, string>>;
   // Maps each Land Portal field name to the name of the key in json_data that holds it.
   fields: Record<string, string>;
-  emails_trace?: boolean;
+  // Required by the Land Portal API (400/422 "expected required property emails_trace" when missing).
+  emails_trace: boolean;
   test_mode?: boolean;
 }
 
@@ -395,7 +396,8 @@ export async function listSkipTraceJobs(): Promise<SkipTraceJob[]> {
   const jobs: SkipTraceJob[] = [];
   for (let page = 1; page <= 20; page += 1) {
     const result = await call<{ skip_traces: SkipTraceJob[] | null; pages?: number }>('/skip-traces', { query: { page, page_size: 100 } });
-    jobs.push(...(result.data.skip_traces ?? []));
+    // A job still processing can omit its counts, so default them to 0 here rather than in every screen.
+    jobs.push(...(result.data.skip_traces ?? []).map((j) => ({ ...j, total_rows: j.total_rows ?? 0, success_rows: j.success_rows ?? 0, no_match_rows: j.no_match_rows ?? 0 })));
     if (!result.data.skip_traces?.length || (result.data.pages !== undefined && page >= result.data.pages)) break;
   }
   return jobs;

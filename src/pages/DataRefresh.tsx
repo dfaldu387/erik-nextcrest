@@ -16,6 +16,7 @@ import { buildReskipFile } from '@/lib/reskipExport';
 import {
   exportRefreshCandidates,
   getRefreshCandidates,
+  getWrongPhonesByProperty,
   getRefreshSummary,
   saveRefreshDays,
   type RefreshNeed,
@@ -88,7 +89,8 @@ export function DataRefresh() {
   };
 
   const exportFile = async (records: RefreshRecord[]) => {
-    const file = buildReskipFile(records);
+    const wrongPhones = await getWrongPhonesByProperty(records.map((r) => r.id));
+    const file = buildReskipFile(records, wrongPhones);
     const stamp = new Date().toISOString().slice(0, 10);
     downloadCsv(`Reskip_${need}_${stamp}.csv`, toCsv(file.headers, file.rows));
     setMessage({

@@ -3,6 +3,7 @@ import { Download, RotateCw, Trash2 } from 'lucide-react';
 import { useEffect, useState } from 'react';
 import { type Column, DataTable } from '@/components/ui/DataTable';
 import { EmptyState, ErrorState } from '@/components/ui/States';
+import { confirmAction } from '@/lib/confirmDialog';
 import { downloadCsv } from '@/lib/csv';
 import { formatCount, formatDate, formatTime } from '@/lib/format';
 import { useImportJob } from '@/lib/importJobs';
@@ -127,10 +128,15 @@ export function ImportHistory() {
     if (!started) setActionError('Another import is running. Wait for it to finish, then try again.');
   }
 
-  function confirmDiscard(batch: ImportBatchRecord) {
-    const ok = window.confirm(
-      `Discard the import "${batch.filename}"?\n\nIts ${formatCount(batch.committed_rows)} saved properties, their owners and phone links will be deleted. This cannot be undone from the app.`,
-    );
+  async function confirmDiscard(batch: ImportBatchRecord) {
+    const ok = await confirmAction({
+      title: `Discard the import "${batch.filename}"?`,
+      lines: [
+        `Its ${formatCount(batch.committed_rows)} saved properties, their owners and phone links will be deleted. This cannot be undone from the app.`,
+      ],
+      confirmText: 'Discard',
+      danger: true,
+    });
     if (ok) discard.mutate(batch);
   }
 

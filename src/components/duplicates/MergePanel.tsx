@@ -2,6 +2,7 @@ import { useMutation, useQuery, useQueryClient } from '@tanstack/react-query';
 import { GitMerge, Search, X } from 'lucide-react';
 import { useState } from 'react';
 import type { LandRecord } from '@/data/types';
+import { confirmAction } from '@/lib/confirmDialog';
 import { formatCount } from '@/lib/format';
 import { mergeProperties, searchProperties } from '@/services/nextcrestData';
 
@@ -135,11 +136,18 @@ export function MergePanel() {
 
   const canMerge = Boolean(keep && remove && keep.id !== remove.id);
 
-  function confirmMerge() {
+  async function confirmMerge() {
     if (!keep || !remove) return;
-    const ok = window.confirm(
-      `Merge the duplicate into the kept property?\n\nKeep: APN ${keep.apn} (${keep.ownerName || 'no owner'})\nRemove: APN ${remove.apn} (${remove.ownerName || 'no owner'})\n\nThe removed property's full record is saved in merge history. Its phone links and history move to the kept property.`,
-    );
+    const ok = await confirmAction({
+      title: 'Merge the duplicate into the kept property?',
+      lines: [
+        `Keep: APN ${keep.apn} (${keep.ownerName || 'no owner'})`,
+        `Remove: APN ${remove.apn} (${remove.ownerName || 'no owner'})`,
+        "The removed property's full record is saved in merge history. Its phone links and history move to the kept property.",
+      ],
+      confirmText: 'Merge',
+      danger: true,
+    });
     if (ok) merge.mutate();
   }
 

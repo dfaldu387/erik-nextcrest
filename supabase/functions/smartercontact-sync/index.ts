@@ -583,6 +583,9 @@ async function matchingStep(deadline: number): Promise<Record<string, unknown>> 
 // Guards for the every-minute schedule. A cycle can take up to ~2 minutes, and when the database is slow every cycle takes
 // longer, so without these the cycles pile up on top of each other and keep a struggling database down.
 const CYCLE_LEASE_MS = 170_000; // longer than the longest cycle (CYCLE_TIME_LIMIT_MS + the final steps)
+const SYNC_NOW_STEP_MS = 40_000; // the full-list step reads pages for this long, then stops; the page calls again
+const SYNC_NOW_LABEL_TIME_MS = 30_000; // the label step's share of a manual sync
+const SYNC_NOW_LABEL_COUNT = 200; // contacts whose labels are checked per account per press
 const DB_BUSY_MS = 3_000; // a ping slower than this means the database is struggling: skip this minute
 
 async function guardedCycle(): Promise<Record<string, unknown>> {
@@ -933,6 +936,127 @@ async function refreshOptOuts(): Promise<Response> {
   return json(200, { ok: true, refreshedAt: new Date().toISOString(), perAccount, optedOutInRecord: count ?? 0 });
 }
 
+// On-demand "fetch new conversations" for admins and data managers: the same inbox step the scheduled cycle runs, for
+// every SmarterContact account, using the same lease so it cannot overlap a scheduled cycle.
+// Pages through the whole "All" list of one account, newest first, saving each page. The position is kept between
+// clicks, so a large inbox takes several "Sync now" presses. A finished pass starts again from the newest conversations.
+const ALL_PAGES_PER_CLICK = 50; // 50 pages x 100 conversations per account per click
+type AllScanState = { cursor: string | null; startedAt: string | null; done: boolean; pages: number };
+
+async function fetchAllStep(accountId: string, deadline: number): Promise<Record<string, unknown>> {
+  const api = apiFor(accountId);
+  // v2 key: passes started before the seen-tracking below have no record of which contacts they read, so they restart.
+  const key = `all_scan_v3:${accountId}`;
+  let state = (await getState<AllScanState>(key)) ?? { cursor: null, startedAt: null, done: false, pages: 0 };
+  if (!state.startedAt || state.done) {
+    state = { cursor: null, startedAt: new Date().toISOString(), done: false, pages: 0 };
+    await setState(key, state);
+  }
+  let pages = 0;
+  try {
+    while (pages < ALL_PAGES_PER_CLICK && Date.now() < deadline) {
+      const page = await api.listConversations({ category: 'all', limit: 100, nextPageToken: state.cursor ?? undefined });
+      const listed = page.items.map(toListed);
+      await addMissingConversations(accountId, { all: listed });
+      if (listed.length > 0) {
+        const { error } = await db.rpc('sc_mark_all', { p_account_id: accountId, p_ids: listed.map((i) => i.contactId), p_seen: state.startedAt });
+        if (error) throw new Error(`all mark failed: ${error.message}`);
+      }
+      pages += 1;
+      state = { ...state, cursor: page.next_page_token ?? null, done: !page.next_page_token, pages: state.pages + 1 };
+      await setState(key, state);
+      if (!page.next_page_token) break;
+    }
+    // The pass read the whole list: contacts it did not see lose the All tag (the same rule as the folder scans).
+    if (state.done) {
+      const { error } = await db.rpc('sc_finish_all', { p_account_id: accountId, p_seen: state.startedAt });
+      if (error) throw new Error(`all finish failed: ${error.message}`);
+    }
+  } catch (error) {
+    // A page token the API no longer accepts: start this account's pass again on the next click.
+    if (error instanceof SmarterContactApiError && error.reason === 'invalid_page_token') {
+      await setState(key, { cursor: null, startedAt: null, done: false, pages: 0 });
+      return { status: 'restarted', reason: 'invalid_page_token' };
+    }
+    throw error;
+  }
+  return { status: state.done ? 'finished' : 'in progress', pagesThisClick: pages, pagesTotal: state.pages };
+}
+
+// On-demand sync, one short step per request so each call stays well inside the function's time limit. The page runs
+// the steps in order: accounts, then for each account inbox, labels and the full-list pass.
+async function syncInboxAction(token: string, body: { step?: string; accountId?: string }): Promise<Response> {
+  const { data: user, error: userError } = await db.auth.getUser(token);
+  if (userError || !user.user) return json(401, { error: 'Sign in to NextCrest first.' });
+  const { data: profile } = await db.from('profiles').select('role').eq('id', user.user.id).maybeSingle();
+  if (!profile || !['admin', 'data_manager'].includes(profile.role as string)) {
+    return json(403, { error: 'Only an admin or data manager can sync conversations now.' });
+  }
+  if (body.step === 'accounts') {
+    const accounts = await loadAccounts();
+    return json(200, { ok: true, accounts: accounts.map((a) => a.id) });
+  }
+  const accountId = body.accountId ?? '';
+  if (!accountId) return json(400, { error: 'accountId is required.' });
+  if (!['inbox', 'labels', 'all'].includes(body.step ?? '')) return json(400, { error: 'Unknown sync step.' });
+
+  const lease = await getState<{ at: string | null }>('cycle_lease');
+  if (lease?.at && Date.now() - new Date(lease.at).getTime() < CYCLE_LEASE_MS) {
+    return json(409, { error: 'A sync is already running. Try again in a minute.' });
+  }
+  await setState('cycle_lease', { at: new Date().toISOString() });
+  try {
+    if (body.step === 'inbox') return json(200, { ok: true, result: await inboxCycle(accountId) });
+    if (body.step === 'labels') {
+      return json(200, { ok: true, result: await labelsBatch(accountId, SYNC_NOW_LABEL_COUNT, Date.now() + SYNC_NOW_LABEL_TIME_MS) });
+    }
+    return json(200, { ok: true, result: await fetchAllStep(accountId, Date.now() + SYNC_NOW_STEP_MS) });
+  } finally {
+    await setState('cycle_lease', { at: null }).catch(() => undefined);
+  }
+}
+
+// Scheduled run of the full-list pass for each account that is not finished yet. A finished account is skipped, so
+// the schedule does no more work once both accounts have been read in full. It respects the same lease as the other syncs.
+// Scheduled run (every 5 minutes): for each account, the inbox step (new conversations and WN labels) and the labels step
+// (contacts whose labels are due, including WN). The full-list pass runs only for an account that is not finished yet.
+// Steps stay short so one run stays well inside the function's time limit.
+async function allPassCron(): Promise<Record<string, unknown>> {
+  const lease = await getState<{ at: string | null }>('cycle_lease');
+  if (lease?.at && Date.now() - new Date(lease.at).getTime() < CYCLE_LEASE_MS) return { skipped: 'another sync is running' };
+  await setState('cycle_lease', { at: new Date().toISOString() });
+  const out: Record<string, unknown> = {};
+  try {
+    for (const account of await loadAccounts()) {
+      const result: Record<string, unknown> = {};
+      try {
+        result.inbox = await inboxCycle(account.id);
+      } catch (error) {
+        result.inboxError = errorText(error);
+      }
+      try {
+        result.labels = await labelsBatch(account.id, SYNC_NOW_LABEL_COUNT, Date.now() + 20_000);
+      } catch (error) {
+        result.labelsError = errorText(error);
+      }
+      const state = await getState<AllScanState>(`all_scan_v3:${account.id}`);
+      if (state?.done) {
+        result.allPass = 'finished';
+      } else {
+        try {
+          result.allPass = await fetchAllStep(account.id, Date.now() + 30_000);
+        } catch (error) {
+          result.allPassError = errorText(error);
+        }
+      }
+      out[account.id] = result;
+    }
+  } finally {
+    await setState('cycle_lease', { at: null }).catch(() => undefined);
+  }
+  return out;
+}
+
 // ---------- entry point ----------
 
 Deno.serve(async (req) => {
@@ -941,12 +1065,14 @@ Deno.serve(async (req) => {
 
   const cronHeader = req.headers.get('x-cron-secret') ?? '';
   if (CRON_SECRET && cronHeader === CRON_SECRET) {
+    const cronBody = (await req.clone().json().catch(() => ({}))) as { action?: string };
+    if (cronBody.action === 'all-pass') return json(200, await allPassCron());
     return json(200, await guardedCycle());
   }
 
   const token = (req.headers.get('Authorization') ?? '').replace(/^Bearer\s+/i, '');
   if (!token) return json(401, { error: 'Not signed in.' });
-  const body = (await req.json().catch(() => ({}))) as { action?: string; contactId?: string; content?: string; contactIds?: string[]; read?: boolean; id?: string; label?: string; clientId?: string; clientSecret?: string; enabled?: boolean };
+  const body = (await req.json().catch(() => ({}))) as { action?: string; step?: string; accountId?: string; contactId?: string; content?: string; contactIds?: string[]; read?: boolean; id?: string; label?: string; clientId?: string; clientSecret?: string; enabled?: boolean };
 
   if (body.action?.startsWith('accounts-')) return accountsAction(token, body);
   if (body.action === 'refresh-opt-outs') {
@@ -962,6 +1088,7 @@ Deno.serve(async (req) => {
   if (body.action === 'set-fields') return setFieldsAction(token, body.contactId, (body as { fields?: unknown }).fields);
   if (body.action === 'reply') return sendReplyAction(token, body.contactId, body.content);
   if (body.action === 'mark') return markAction(token, body.contactIds, body.read);
+  if (body.action === 'sync-inbox') return syncInboxAction(token, body);
   if (!body.contactId) return json(400, { error: 'contactId is required.' });
   return openConversation(body.contactId, token);
 });

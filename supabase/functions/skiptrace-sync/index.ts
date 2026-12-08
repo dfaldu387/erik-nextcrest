@@ -65,7 +65,8 @@ async function completedJobs(): Promise<Job[]> {
   for (let page = 1; page <= 20; page += 1) {
     const data = await landportal<{ skip_traces: Record<string, unknown>[] | null; pages?: number }>('/skip-traces', { page, page_size: 100 });
     for (const item of data.skip_traces ?? []) {
-      if (item.status !== 'completed' || typeof item.skip_trace_id !== 'string') continue;
+      // Test-mode jobs (simulated data, no tokens) are never loaded: their phone numbers are not real results.
+      if (item.status !== 'completed' || item.test_mode === true || typeof item.skip_trace_id !== 'string') continue;
       jobs.push({
         id: item.skip_trace_id,
         totalRows: typeof item.total_rows === 'number' ? item.total_rows : 0,

@@ -3,6 +3,7 @@ import { CheckCircle2, Save, Trash2, Upload } from 'lucide-react';
 import { useState } from 'react';
 import { Dropzone } from '@/components/ui/Dropzone';
 import { ErrorState } from '@/components/ui/States';
+import { confirmAction } from '@/lib/confirmDialog';
 import { formatCount, formatTime } from '@/lib/format';
 import { parseSkipTraceCsv } from '@/lib/skipTrace';
 import { type ImportRow, jobIdForFile, looksLikeSkipTraceFile, MAX_IMPORT_ROWS, toImportRows } from '@/lib/skipTraceFile';
@@ -21,7 +22,8 @@ interface Staged {
 export function SkipTraceFileImport() {
   const queryClient = useQueryClient();
   const imports = useQuery({ queryKey: ['skip-trace-imports'], queryFn: () => listSkipTraceImports() });
-  const [provider, setProvider] = useState('Land Portal');
+  // Starts empty on purpose: the provider is recorded with every result, so it must be typed for each file (e.g. Direct Skip).
+  const [provider, setProvider] = useState('');
   const [staged, setStaged] = useState<Staged | null>(null);
   const [preview, setPreview] = useState<SkipTraceImportResult | null>(null);
   const [saved, setSaved] = useState<SkipTraceImportResult | null>(null);
@@ -59,6 +61,13 @@ export function SkipTraceFileImport() {
   async function onFiles(files: File[]) {
     const file = files[0];
     if (!file) return;
+    // The check and the save both record the provider, so it must be typed before the file is read.
+    if (!provider.trim()) {
+      setStaged(null);
+      setPreview(null);
+      setMessage('Type the provider first (for example Direct Skip), then choose the file.');
+      return;
+    }
     const text = await file.text();
     if (!looksLikeSkipTraceFile(text)) {
       setStaged(null);
@@ -87,11 +96,16 @@ export function SkipTraceFileImport() {
     setMessage(null);
   }
 
-  function confirmSave() {
+  async function confirmSave() {
     if (!staged || !preview) return;
-    const ok = window.confirm(
-      `Save the skip-trace results from "${staged.filename}"?\n\n${formatCount(preview.owners)} owners and ${formatCount(preview.phones)} phone numbers will be added. ${formatCount(preview.unmatched)} rows could not be matched to an owner and are left out.`,
-    );
+    const ok = await confirmAction({
+      title: `Save the skip-trace results from "${staged.filename}"?`,
+      lines: [
+        `${formatCount(preview.owners)} owners and ${formatCount(preview.phones)} phone numbers will be added.`,
+        `${formatCount(preview.unmatched)} rows could not be matched to an owner and are left out.`,
+      ],
+      confirmText: 'Save results',
+    });
     if (ok) save.mutate(staged);
   }
 
@@ -111,7 +125,7 @@ export function SkipTraceFileImport() {
 
       <label className="flex max-w-sm flex-col gap-1.5 text-xs font-medium text-muted-foreground">
         Provider
-        <input type="text" className="field" value={provider} onChange={(e) => setProvider(e.target.value)} placeholder="Land Portal, BatchSkipTracing…" />
+        <input type="text" className="field" value={provider} onChange={(e) => setProvider(e.target.value)} placeholder="Type the provider, e.g. Direct Skip or Land Portal" />
       </label>
 
       {!staged && (

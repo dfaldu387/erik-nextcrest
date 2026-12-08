@@ -7,6 +7,7 @@ import { SkipTraceSyncPanel } from '@/components/skiptrace/SkipTraceSyncPanel';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { EmptyState, ErrorState } from '@/components/ui/States';
 import { createSkipTrace, getSkipTrace, type SkipTraceCreated } from '@/lib/landportal';
+import { confirmAction } from '@/lib/confirmDialog';
 import { downloadCsv, toCsv } from '@/lib/csv';
 import { formatCount, formatTime } from '@/lib/format';
 import { buildSkipTraceOrder, MAX_ORDER_OWNERS } from '@/lib/skipTraceOrder';
@@ -99,9 +100,13 @@ export function SkipTrace() {
     downloadCsv(`skip-trace-owners-${place}-${only}.csv`, csv);
   };
 
-  const placeOrder = () => {
+  const placeOrder = async () => {
     const tokens = testMode ? 'No tokens are used (test run, simulated results).' : `This uses ${formatCount(fresh.length)} skip-trace tokens. Rows with no match are refunded when the job finishes.`;
-    const ok = window.confirm(`${testMode ? 'Run a TEST skip trace' : 'Order a skip trace'} for ${formatCount(fresh.length)} owners?\n\n${tokens}`);
+    const ok = await confirmAction({
+      title: `${testMode ? 'Run a TEST skip trace' : 'Order a skip trace'} for ${formatCount(fresh.length)} owners?`,
+      lines: [tokens],
+      confirmText: testMode ? 'Run test' : 'Place order',
+    });
     if (ok) {
       setOutcome(null);
       order.mutate();

@@ -1,5 +1,5 @@
 import { UploadCloud } from 'lucide-react';
-import { useId, useState } from 'react';
+import { useState } from 'react';
 import type { DragEvent } from 'react';
 
 interface DropzoneProps {
@@ -12,7 +12,6 @@ interface DropzoneProps {
 
 export function Dropzone({ onFiles, accept, maxBytes, onError, multiple = false }: DropzoneProps) {
   const [dragging, setDragging] = useState(false);
-  const inputId = useId();
 
   const handle = (list: FileList | File[] | null | undefined) => {
     const picked = Array.from(list ?? []);
@@ -30,6 +29,17 @@ export function Dropzone({ onFiles, accept, maxBytes, onError, multiple = false 
       valid.push(file);
     }
     onFiles(multiple ? valid : valid.slice(0, 1));
+  };
+
+  // The file input is created on click and never rendered into React's tree, so the page keeps its own markup
+  // while the operating system's file dialog is open.
+  const openPicker = () => {
+    const input = document.createElement('input');
+    input.type = 'file';
+    input.accept = accept;
+    input.multiple = multiple;
+    input.onchange = () => handle(input.files);
+    input.click();
   };
 
   const onDrop = (event: DragEvent<HTMLDivElement>) => {
@@ -53,20 +63,9 @@ export function Dropzone({ onFiles, accept, maxBytes, onError, multiple = false 
       <UploadCloud size={28} className="text-primary" aria-hidden="true" />
       <p className="font-medium">{multiple ? 'Drop CSV files here' : 'Drop a CSV here'}</p>
       <p className="text-xs text-muted-foreground">or</p>
-      <label htmlFor={inputId} className="btn-secondary cursor-pointer">
+      <button type="button" className="btn-secondary" onClick={openPicker}>
         {multiple ? 'Choose files' : 'Choose file'}
-      </label>
-      <input
-        id={inputId}
-        type="file"
-        accept={accept}
-        multiple={multiple}
-        className="sr-only"
-        onChange={(event) => {
-          handle(event.target.files);
-          event.target.value = '';
-        }}
-      />
+      </button>
     </div>
   );
 }
