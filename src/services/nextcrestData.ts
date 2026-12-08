@@ -1059,18 +1059,17 @@ async function inboxLastSynced(): Promise<string | null> {
 export async function getOwnedParcels(state: string, county: string): Promise<{ apn: string; state: string; county: string }[]> {
   if (!supabase) return [];
   const parcels: { apn: string; state: string; county: string }[] = [];
+  // owned_parcels_for_county matches state and county without regard to case ("ST. JOHNS" and "St. Johns" both match),
+  // using an index, so each page is quick. Pages are read from the database in order until a short page ends the list.
   for (let from = 0; ; from += PAGE_SIZE) {
-    const { data, error } = await supabase
-      .from('properties')
-      .select('id,apn_raw,state,county')
-      // Case-insensitive: Land Portal's county name ("ST. JOHNS") and ours ("St. Johns") must still match, or parcels we
-      // own would be offered for purchase again. Wildcards in the name are escaped so it matches literally.
-      .ilike('state', state.replace(/[\\%_]/g, (c) => `\\${c}`))
-      .ilike('county', county.trim().replace(/[\\%_]/g, (c) => `\\${c}`))
-      .order('id')
-      .range(from, from + PAGE_SIZE - 1);
+    const { data, error } = await supabase.rpc('owned_parcels_for_county', {
+      p_state: state.trim(),
+      p_county: county.trim(),
+      p_from: from,
+      p_limit: PAGE_SIZE,
+    });
     if (error) throw new Error(`Could not load parcels: ${error.message}`);
-    const page = data ?? [];
+    const page = (data ?? []) as { apn_raw: string | null; state: string; county: string | null }[];
     for (const row of page) {
       // A property without an APN cannot be matched by APN (the internal id is not an APN); it is still caught by the
       // database check on the Land Portal property id.
