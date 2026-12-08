@@ -90,8 +90,10 @@ export function CheckBeforeBuying() {
   const parcels = useQuery({
     queryKey: ['owned-parcels', state, countyKey],
     queryFn: async () => {
-      const perCounty = await Promise.all(selectedCounties.map((county) => getOwnedParcels(state, county)));
-      return perCounty.flat();
+      // One county at a time: the database handles one heavy read per request, so counties do not compete with each other.
+      const parcels: Awaited<ReturnType<typeof getOwnedParcels>> = [];
+      for (const county of selectedCounties) parcels.push(...(await getOwnedParcels(state, county)));
+      return parcels;
     },
     enabled: state !== '' && selectedCounties.length > 0,
   });

@@ -1059,23 +1059,25 @@ async function inboxLastSynced(): Promise<string | null> {
 export async function getOwnedParcels(state: string, county: string): Promise<{ apn: string; state: string; county: string }[]> {
   if (!supabase) return [];
   const parcels: { apn: string; state: string; county: string }[] = [];
-  // owned_parcels_for_county matches state and county without regard to case ("ST. JOHNS" and "St. Johns" both match),
-  // using an index, so each page is quick. Pages are read from the database in order until a short page ends the list.
-  for (let from = 0; ; from += PAGE_SIZE) {
-    const { data, error } = await supabase.rpc('owned_parcels_for_county', {
+  // owned_parcels_after matches state and county without regard to case ("ST. JOHNS" and "St. Johns" both match). It reads
+  // each page after the last id of the previous page, so later pages take as long as the first one.
+  let after: string | null = null;
+  for (;;) {
+    const { data, error } = await supabase.rpc('owned_parcels_after', {
       p_state: state.trim(),
       p_county: county.trim(),
-      p_from: from,
+      p_after: after,
       p_limit: PAGE_SIZE,
     });
     if (error) throw new Error(`Could not load parcels: ${error.message}`);
-    const page = (data ?? []) as { apn_raw: string | null; state: string; county: string | null }[];
+    const page = (data ?? []) as { id: string; apn_raw: string | null; state: string; county: string | null }[];
     for (const row of page) {
       // A property without an APN cannot be matched by APN (the internal id is not an APN); it is still caught by the
       // database check on the Land Portal property id.
       if (row.apn_raw) parcels.push({ apn: row.apn_raw, state: row.state, county: row.county ?? '' });
     }
     if (page.length < PAGE_SIZE) break;
+    after = page[page.length - 1].id;
   }
   return parcels;
 }
