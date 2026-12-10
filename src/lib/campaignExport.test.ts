@@ -33,3 +33,25 @@ describe('planCampaignExport with suppressed phones', () => {
     expect(plan.excluded[PHONE_REASON]).toBe(0);
   });
 });
+
+describe('planCampaignExport clean list rules', () => {
+  const NOW = new Date('2026-12-09T12:00:00Z');
+  const DAY = 24 * 60 * 60 * 1000;
+
+  it('leaves out anyone texted in the last 90 days and keeps older contacts', () => {
+    const recent = record('recent', '3373050777', { lastContactedAt: new Date(NOW.getTime() - 30 * DAY).toISOString() });
+    const old = record('old', '9413500116', { lastContactedAt: new Date(NOW.getTime() - 120 * DAY).toISOString() });
+    const plan = planCampaignExport([recent, old], new Set(), NOW);
+    expect(plan.included.map((r) => r.id)).toEqual(['old']);
+    expect(plan.excluded['Texted in last 90 days']).toBe(1);
+  });
+
+  it('texts a verified owner on the primary number only', () => {
+    const verified = record('v', '3373050777', {
+      ownerVerification: 'verified',
+      phoneList: [{ number: '3373050777', lineType: 'Mobile' }, { number: '9413500116', lineType: 'Mobile' }],
+    } as Partial<LandRecord>);
+    const plan = planCampaignExport([verified], new Set(), NOW);
+    expect(plan.included[0].phone).toBe('3373050777');
+  });
+});

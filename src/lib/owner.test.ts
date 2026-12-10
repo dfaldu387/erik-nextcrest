@@ -53,6 +53,6 @@ describe('SmarterContact name output', () => {
       state: 'FL',
       acres: 5,
     } as LandRecord;
-    expect(toSmarterContactRow(record)).toEqual(['Doe', 'Jane', '3525550100', '12-34', 'Lafayette', 'FL', 5]);
+    expect(toSmarterContactRow(record)).toEqual(['Doe', 'Jane', '3525550100', '12-34', 'Lafayette', 'FL', 5, 'NO']);
   });
 });

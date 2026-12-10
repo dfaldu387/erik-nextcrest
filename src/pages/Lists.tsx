@@ -89,7 +89,7 @@ export function Lists() {
     }
     const stamp = new Date().toISOString().slice(0, 10);
     const scope = filters.county || filters.state || 'All';
-    downloadCsv(`SmarterContact_${scope}_${stamp}.csv`, toCsv(SMARTERCONTACT_HEADERS, fresh.plan.included.map(toSmarterContactRow)));
+    downloadCsv(`SmarterContact_${scope}_${stamp}.csv`, toCsv(SMARTERCONTACT_HEADERS, fresh.plan.included.map((r) => toSmarterContactRow(r))));
     setExportNote(`Opt-out list checked at ${new Date(fresh.checkedAt).toLocaleTimeString()}. ${fresh.plan.included.length.toLocaleString('en-US')} records exported.`);
   };
 

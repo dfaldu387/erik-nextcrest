@@ -32,12 +32,15 @@ const TOKEN_URL = 'https://api.smartercontact.com/rest/integration/oauth2/token'
 // Reads for the sync; conversations:write and messages:write for the Inbox actions (mark read, reply).
 const SCOPES = 'contacts:read conversations:read conversations:write messages:write';
 const PRIMARY = 'primary';
-const CYCLE_LABEL_BATCH = 40;
+const CYCLE_LABEL_BATCH = 20; // the one label read per cycle, limited to recent conversations (see LABEL_ACTIVITY_DAYS)
 const CYCLE_PARCEL_BATCH = 150; // contacts read for their parcel (APN, county, state) per cycle, all accounts together
 const CYCLE_MESSAGES_BATCH = 30; // conversations read in full (last 50 messages) per cycle, all accounts together // conversations relabelled per cycle, all accounts together
 const CYCLE_DETAILS_BATCH = 60; // conversations dated per cycle, all accounts together
 const DETAILS_CONCURRENCY = 4;
-const LABEL_REFRESH_DAYS = 1;
+// Labels are re-checked at most once a week per contact, and only for contacts with a message in the last 30 days.
+// Older contacts are not checked: their labels are already in the historical data (Dec 2026 decision).
+const LABEL_REFRESH_DAYS = 7;
+const LABEL_ACTIVITY_DAYS = 30;
 const MAX_CHANGED_PER_CYCLE = 10; // newest conversations re-read per account per cycle
 const OPEN_COOLDOWN_MS = 60_000;
 const OPEN_MESSAGE_LIMIT = 50;
@@ -424,11 +427,13 @@ async function labelsBatch(accountId: string, count: number, deadline: number): 
   const api = apiFor(accountId);
   const names = await api.labelNames();
   const cutoff = new Date(Date.now() - LABEL_REFRESH_DAYS * 86_400_000).toISOString();
+  const activeSince = new Date(Date.now() - LABEL_ACTIVITY_DAYS * 86_400_000).toISOString();
   const { data: due, error } = await db
     .from('smartercontact_conversations')
     .select('contact_id, phone, labels')
     .eq('account_id', accountId)
     .or(`labels_synced_at.is.null,labels_synced_at.lt.${cutoff}`)
+    .gte('last_message_at', activeSince)
     .order('labels_synced_at', { ascending: true, nullsFirst: true })
     .order('last_message_at', { ascending: false, nullsFirst: false })
     .limit(count);
@@ -585,7 +590,7 @@ async function matchingStep(deadline: number): Promise<Record<string, unknown>> 
 const CYCLE_LEASE_MS = 170_000; // longer than the longest cycle (CYCLE_TIME_LIMIT_MS + the final steps)
 const SYNC_NOW_STEP_MS = 40_000; // the full-list step reads pages for this long, then stops; the page calls again
 const SYNC_NOW_LABEL_TIME_MS = 30_000; // the label step's share of a manual sync
-const SYNC_NOW_LABEL_COUNT = 200; // contacts whose labels are checked per account per press
+const SYNC_NOW_LABEL_COUNT = 20; // contacts whose labels are checked per account per press
 const DB_BUSY_MS = 3_000; // a ping slower than this means the database is struggling: skip this minute
 
 async function guardedCycle(): Promise<Record<string, unknown>> {
@@ -1033,11 +1038,6 @@ async function allPassCron(): Promise<Record<string, unknown>> {
         result.inbox = await inboxCycle(account.id);
       } catch (error) {
         result.inboxError = errorText(error);
-      }
-      try {
-        result.labels = await labelsBatch(account.id, SYNC_NOW_LABEL_COUNT, Date.now() + 20_000);
-      } catch (error) {
-        result.labelsError = errorText(error);
       }
       const state = await getState<AllScanState>(`all_scan_v3:${account.id}`);
       if (state?.done) {

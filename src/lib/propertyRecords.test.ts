@@ -119,3 +119,19 @@ describe('toLandRecord', () => {
     expect(record.status).toBe('contacted_2');
   });
 });
+
+describe('toLandRecord owner verification', () => {
+  const row = {
+    id: 'p1', internal_id: 'x', apn_raw: '1', state: 'TX', county: 'Smith', zip_code: '75701', acreage: 1, owner_name: 'DOE JANE',
+    owner_type: null, marketing_status: null, total_contacts: 0, last_contacted_at: null, first_acquired_at: null,
+    created_at: '2026-01-01', owner_key: 'DOE JANE|1 MAIN ST|TX|75701',
+  } as unknown as PropertyRow;
+
+  it('carries the owner status onto the record', () => {
+    expect(toLandRecord(row, 'verified').ownerVerification).toBe('verified');
+  });
+
+  it('leaves the status undefined for unverified owners', () => {
+    expect(toLandRecord(row).ownerVerification).toBeUndefined();
+  });
+});

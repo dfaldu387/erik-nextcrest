@@ -17,6 +17,7 @@ export interface PropertyRow {
   last_contacted_at: string | null;
   first_acquired_at: string | null;
   created_at: string;
+  owner_key?: string | null;
   property_owners?: Array<{ phone_numbers: string[] | null }> | null;
   // Phone numbers linked to the property (property_phones -> phone_numbers), e.g. from an import, with their order.
   property_phones?: Array<{ position?: number | null; phone_numbers: { phone_number: string; line_type?: string | null } | null }> | null;
@@ -164,7 +165,8 @@ export function toExportedProperty(row: PropertyExportRow): ExportedProperty {
   };
 }
 
-export function toLandRecord(row: PropertyRow): LandRecord {
+// ownerVerification is the owner's status from the owners table (see ownerVerification.ts). Undefined means unverified.
+export function toLandRecord(row: PropertyRow, ownerVerification?: LandRecord['ownerVerification']): LandRecord {
   // Phones linked to the property come first, in their saved order (Land Portal's Phone, then Alt Phone 1-5); owner
   // phone lists are also used. Without the order, "the first phone" was whichever the database returned first.
   const linked = [...(row.property_phones ?? [])]
@@ -192,5 +194,6 @@ export function toLandRecord(row: PropertyRow): LandRecord {
     lastContactedAt: row.last_contacted_at,
     acquiredAt: row.first_acquired_at ?? row.created_at,
     assignedTo: null,
+    ownerVerification,
   };
 }

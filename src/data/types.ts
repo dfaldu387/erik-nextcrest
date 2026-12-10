@@ -34,6 +34,8 @@ export interface LandRecord {
   lastContactedAt: string | null;
   acquiredAt: string;
   assignedTo: string | null;
+  /** Owner verification from SmarterContact labels (see ownerVerification.ts). Unset until the owner has been classified. */
+  ownerVerification?: 'verified' | 'likely' | 'unverified' | 'wrong_number';
 }
 
 export interface Market {

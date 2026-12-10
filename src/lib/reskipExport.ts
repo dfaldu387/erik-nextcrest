@@ -35,15 +35,20 @@ export interface ReskipFile {
   rows: string[][];
   owners: number;
   parcels: number;
+  /** Owners left out because a parcel of theirs is opted out (never re-skipped). */
+  optedOutOwners: number;
 }
 
 const day = (iso: string | null) => (iso ? iso.slice(0, 10) : '');
 
 // wrongPhones: property id -> the numbers marked wrong on that property (see getWrongPhonesByProperty).
 export function buildReskipFile(records: RefreshRecord[], wrongPhones: ReadonlyMap<string, string[]> = new Map()): ReskipFile {
+  // An opted-out owner is never re-skipped: if any parcel of the owner is opted out, the whole owner is left out.
+  const optedOutKeys = new Set(records.filter((r) => r.marketingStatus === 'opted_out').map((r) => (r.ownerKey ? `k:${r.ownerKey}` : `p:${r.id}`)));
   const groups = new Map<string, RefreshRecord[]>();
   for (const r of records) {
     const key = r.ownerKey ? `k:${r.ownerKey}` : `p:${r.id}`;
+    if (optedOutKeys.has(key)) continue;
     const list = groups.get(key);
     if (list) list.push(r);
     else groups.set(key, [r]);
@@ -73,5 +78,6 @@ export function buildReskipFile(records: RefreshRecord[], wrongPhones: ReadonlyM
       [...new Set(list.flatMap((r) => wrongPhones.get(r.id) ?? []))].join('; '),
     ]);
   }
-  return { headers: [...RESKIP_HEADERS], rows, owners: rows.length, parcels: records.length };
+  const kept = records.filter((r) => !optedOutKeys.has(r.ownerKey ? `k:${r.ownerKey}` : `p:${r.id}`));
+  return { headers: [...RESKIP_HEADERS], rows, owners: rows.length, parcels: kept.length, optedOutOwners: optedOutKeys.size };
 }

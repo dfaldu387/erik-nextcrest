@@ -46,7 +46,7 @@ function wrap<T>(data: T, source: DataResult<T>['source']): Promise<DataResult<T
 // queued behind them.
 const PROPERTY_PARTS_AT_ONCE = 3;
 const PROPERTY_SELECT =
-  'id,internal_id,apn_raw,state,county,zip_code,acreage,owner_name,owner_type,marketing_status,total_contacts,last_contacted_at,first_acquired_at,created_at,property_owners(phone_numbers),property_phones(position,phone_numbers(phone_number,line_type))';
+  'id,internal_id,owner_key,apn_raw,state,county,zip_code,acreage,owner_name,owner_type,marketing_status,total_contacts,last_contacted_at,first_acquired_at,created_at,property_owners(phone_numbers),property_phones(position,phone_numbers(phone_number,line_type))';
 
 // Lowest id and highest id (exclusive) of one part, for hex digit d (0-15). The last part has no upper bound.
 function propertyPartBounds(d: number): { lower: string; upper: string | null } {
@@ -102,12 +102,19 @@ export async function getPropertyRecord(id: string): Promise<LandRecord | null> 
   const { data, error } = await supabase
     .from('properties')
     .select(
-      'id,internal_id,apn_raw,state,county,zip_code,acreage,owner_name,owner_type,marketing_status,total_contacts,last_contacted_at,first_acquired_at,created_at,property_owners(phone_numbers),property_phones(position,phone_numbers(phone_number,line_type))',
+      'id,internal_id,owner_key,apn_raw,state,county,zip_code,acreage,owner_name,owner_type,marketing_status,total_contacts,last_contacted_at,first_acquired_at,created_at,property_owners(phone_numbers),property_phones(position,phone_numbers(phone_number,line_type))',
     )
     .eq('id', id)
     .maybeSingle();
   if (error) throw new Error(`Could not load the property: ${error.message}`);
-  return data ? toLandRecord(data as unknown as PropertyRow) : null;
+  if (!data) return null;
+  const row = data as unknown as PropertyRow;
+  const { data: owner, error: ownerError } = row.owner_key
+    ? await supabase.from("owners").select("verification").eq("owner_key", row.owner_key).maybeSingle()
+    : { data: null, error: null };
+  if (ownerError) throw new Error(`Could not load the owner status: ${ownerError.message}`);
+  const verification = owner?.verification === "unverified" ? undefined : (owner?.verification as LandRecord["ownerVerification"] | undefined);
+  return toLandRecord(row, verification);
 }
 
 // The county's market id and name, built in the database from the county's properties (migration 040).
@@ -155,17 +162,38 @@ export function clearRecordsCache(): void {
   setRecordProgress({ records: [], complete: false });
 }
 
+// Owner statuses (verified / likely) for the owners that have one. Unverified owners are not stored in the list, so the
+// list stays small. Read in pages, in case many owners are verified later.
+async function fetchOwnerVerifications(): Promise<Map<string, LandRecord["ownerVerification"]>> {
+  const out = new Map<string, LandRecord["ownerVerification"]>();
+  if (!supabase) return out;
+  for (let from = 0; ; from += 1000) {
+    const { data, error } = await supabase
+      .from("owners")
+      .select("owner_key,verification")
+      .neq("verification", "unverified")
+      .order("owner_key")
+      .range(from, from + 999);
+    if (error) throw new Error(`Could not load owner verification: ${error.message}`);
+    for (const row of data ?? []) out.set(row.owner_key as string, row.verification as LandRecord["ownerVerification"]);
+    if ((data ?? []).length < 1000) return out;
+  }
+}
+
 async function loadRecords(): Promise<LandRecord[]> {
   if (!recordsCache) {
     const mapped: LandRecord[] = [];
     setRecordProgress({ records: [], complete: false });
-    recordsCache = fetchAllProperties((chunk) => {
-      mapped.push(...chunk.map(toLandRecord));
-      setRecordProgress({ records: [...mapped], complete: false });
-    }).then(() => {
+    recordsCache = (async () => {
+      // Owner statuses first, so every record carries the verified status the export uses.
+      const verifications = await fetchOwnerVerifications();
+      await fetchAllProperties((chunk) => {
+        mapped.push(...chunk.map((row) => toLandRecord(row, verifications.get(row.owner_key ?? ""))));
+        setRecordProgress({ records: [...mapped], complete: false });
+      });
       setRecordProgress({ records: mapped, complete: true });
       return mapped;
-    });
+    })();
     // Do not keep a failed load: the next request should try again.
     recordsCache.catch(() => {
       recordsCache = null;
@@ -2791,6 +2819,19 @@ export async function getWrongPhonesByProperty(propertyIds: string[]): Promise<M
       if (!list.includes(number)) list.push(number);
       out.set(row.property_id, list);
     }
+  }
+  return out;
+}
+
+// The Land Portal fields of each property (properties.import_fields), for the texter file. Read in chunks, only for the
+// lots being exported, so the whole list is never loaded with these large fields.
+export async function getTexterFields(ids: string[]): Promise<Map<string, Record<string, unknown>>> {
+  const out = new Map<string, Record<string, unknown>>();
+  if (!supabase) return out;
+  for (let i = 0; i < ids.length; i += 200) {
+    const { data, error } = await supabase.from('properties').select('id,import_fields').in('id', ids.slice(i, i + 200));
+    if (error) throw new Error(`Could not load the property fields for the file: ${error.message}`);
+    for (const row of data ?? []) out.set(row.id as string, (row.import_fields as Record<string, unknown>) ?? {});
   }
   return out;
 }

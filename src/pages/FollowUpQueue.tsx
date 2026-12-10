@@ -379,7 +379,7 @@ export function FollowUpQueue() {
       return;
     }
     const stamp = new Date().toISOString().slice(0, 10);
-    downloadCsv(`smartercontact_${tab}_${stamp}.csv`, toCsv(SMARTERCONTACT_HEADERS, fresh.plan.included.map(toSmarterContactRow)));
+    downloadCsv(`smartercontact_${tab}_${stamp}.csv`, toCsv(SMARTERCONTACT_HEADERS, fresh.plan.included.map((r) => toSmarterContactRow(r))));
     setExportNote(`Opt-out list checked at ${new Date(fresh.checkedAt).toLocaleTimeString()}. ${fresh.plan.included.length.toLocaleString('en-US')} records exported.`);
   };
 

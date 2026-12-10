@@ -10,8 +10,11 @@ import { PageHeader } from '@/components/ui/PageHeader';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { CardSkeleton, EmptyState, ErrorState } from '@/components/ui/States';
 import { useRecordsQuery, useSuppressedPhonesQuery } from '@/hooks/useNextCrestData';
+import { getSuppressedPhones, getTexterFields } from '@/services/nextcrestData';
 import { EXCLUSION_REASONS, SMARTERCONTACT_HEADERS, planCampaignExport, toSmarterContactRow } from '@/lib/campaignExport';
 import { freshExportPlan } from '@/lib/exportOptOuts';
+import { sellingZipForRecord, texterFileName } from '@/lib/sellingZip';
+import { TEXTER_HEADERS, texterPhones, texterRow } from '@/lib/texterFile';
 import { downloadCsv, toCsv } from '@/lib/csv';
 import { formatCount } from '@/lib/format';
 
@@ -76,6 +79,7 @@ function ExportBuilder() {
   const [county, setCounty] = useState('');
   const [checkingOptOuts, setCheckingOptOuts] = useState(false);
   const [exportNote, setExportNote] = useState<string | null>(null);
+  const [acres, setAcres] = useState('0.25');
 
   const records = useMemo(() => data?.data ?? [], [data]);
   const counties = useMemo(() => [...new Set(records.map((r) => `${r.county}|${r.state}`))].sort(), [records]);
@@ -112,7 +116,16 @@ function ExportBuilder() {
       return;
     }
     const stamp = new Date().toISOString().slice(0, 10);
-    downloadCsv(`SmarterContact_${scopeName}_${stamp}.csv`, toCsv(SMARTERCONTACT_HEADERS, fresh.plan.included.map(toSmarterContactRow)));
+    // Texter file (Cherokee layout): one row per lot, up to six phones per row, Land Portal fields, Selling Zip last.
+    const suppressed = await getSuppressedPhones();
+    const fields = await getTexterFields(fresh.plan.included.map((record) => record.id));
+    const rows = fresh.plan.included.map((record) =>
+      texterRow(record, fields.get(record.id), texterPhones(record, suppressed), sellingZipForRecord(record.county, record.state, record.zip)),
+    );
+    const name = county
+      ? texterFileName({ state: county.split('|')[1], county: scopeName, date: new Date(), acres: Number(acres) || 0 })
+      : `SmarterContact_${scopeName}_${stamp}`;
+    downloadCsv(`${name}.csv`, toCsv([...TEXTER_HEADERS], rows));
     setExportNote(`Opt-out list checked at ${new Date(fresh.checkedAt).toLocaleTimeString()}. ${fresh.plan.included.length.toLocaleString('en-US')} records exported.`);
   };
 
@@ -130,6 +143,16 @@ function ExportBuilder() {
               const [name, state] = c.split('|');
               return { value: c, label: `${name}, ${state}` };
             })}
+          />
+        </label>
+        <label className="flex flex-col gap-1.5 text-xs font-medium text-muted-foreground">
+          Acres (file name)
+          <input
+            className="input w-28"
+            inputMode="decimal"
+            value={acres}
+            onChange={(e) => setAcres(e.target.value)}
+            aria-label="Acres for the file name"
           />
         </label>
         {exportNote && (
@@ -185,7 +208,7 @@ function ExportBuilder() {
               <tbody>
                 {preview.map((record) => (
                   <tr key={record.id} className="border-b border-border last:border-0">
-                    {toSmarterContactRow(record).map((value, i) => (
+                    {toSmarterContactRow(record, sellingZipForRecord(record.county, record.state, record.zip)).map((value, i) => (
                       <td key={i} className="px-2 py-2">
                         {value === '' ? <span className="text-muted-foreground">—</span> : value}
                       </td>

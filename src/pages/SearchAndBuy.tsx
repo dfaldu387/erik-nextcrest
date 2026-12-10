@@ -10,6 +10,7 @@ import { useAuth } from '@/lib/auth';
 import { parseCsv } from '@/lib/csv';
 import { buildOwnedIndex } from '@/lib/duplicates';
 import { formatCount } from '@/lib/format';
+import { BuyPreviewCard } from '@/components/purchase/BuyPreviewCard';
 import { autoMap } from '@/lib/autoMap';
 import { createExport, filterProperties, getFilterList, getFilterValues, getExportStatus, LandPortalError } from '@/lib/landportal';
 import { extraFilterRequests, isActive, LP_FORM_KEYS, type FilterDefinition } from '@/lib/landportalExtraFilters';
@@ -742,6 +743,14 @@ export function SearchAndBuy() {
               Land Portal searches left today: {formatCount(outcome.requestsLeft)}. Searches do not use export tokens.
             </p>
           )}
+
+          <BuyPreviewCard
+            matches={outcome.total}
+            alreadyOwned={outcome.ownedExcluded + outcome.owned.length}
+            newCount={outcome.fresh.length}
+            truncated={outcome.truncated}
+            tokensLeft={tokensLeft}
+          />
 
           <div className="card overflow-hidden">
             <div className="flex flex-wrap items-center justify-between gap-3 border-b border-border px-4 py-3">
