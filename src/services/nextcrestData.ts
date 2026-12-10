@@ -2835,3 +2835,30 @@ export async function getTexterFields(ids: string[]): Promise<Map<string, Record
   }
   return out;
 }
+
+// The records of one county only, for the export screen. Reads by primary key within the county, so the export does
+// not wait for the whole property list (which can take minutes on a large database).
+export async function getCountyRecords(state: string, county: string): Promise<DataResult<LandRecord[]>> {
+  if (!supabase) return wrap([], 'none');
+  const client = supabase;
+  const [verifications] = await Promise.all([fetchOwnerVerifications(), loadFollowUpRules()]);
+  const out: LandRecord[] = [];
+  let last: string | null = null;
+  for (;;) {
+    let query = client
+      .from('properties')
+      .select(PROPERTY_SELECT)
+      .eq('state', state)
+      .eq('county', county)
+      .order('id')
+      .limit(1000);
+    if (last !== null) query = query.gt('id', last);
+    const { data, error } = await query;
+    if (error) throw new Error(`Could not load the county's properties: ${error.message}`);
+    const page = (data ?? []) as unknown as PropertyRow[];
+    for (const row of page) out.push(toLandRecord(row, verifications.get(row.owner_key ?? '')));
+    if (page.length < 1000) break;
+    last = page[page.length - 1].id;
+  }
+  return wrap(out, 'supabase');
+}

@@ -9,13 +9,15 @@ import { SmarterContactHistory } from '@/components/import/SmarterContactHistory
 import { PageHeader } from '@/components/ui/PageHeader';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { CardSkeleton, EmptyState, ErrorState } from '@/components/ui/States';
-import { useRecordsQuery, useSuppressedPhonesQuery } from '@/hooks/useNextCrestData';
+import { useCountyRecordsQuery, usePropertyFilterOptionsQuery, useSuppressedPhonesQuery } from '@/hooks/useNextCrestData';
 import { getSuppressedPhones, getTexterFields } from '@/services/nextcrestData';
-import { EXCLUSION_REASONS, SMARTERCONTACT_HEADERS, planCampaignExport, toSmarterContactRow } from '@/lib/campaignExport';
+import { EXCLUSION_REASONS, planCampaignExport } from '@/lib/campaignExport';
 import { freshExportPlan } from '@/lib/exportOptOuts';
-import { sellingZipForRecord, texterFileName } from '@/lib/sellingZip';
-import { TEXTER_HEADERS, texterPhones, texterRow } from '@/lib/texterFile';
-import { downloadCsv, toCsv } from '@/lib/csv';
+import { texterFileName } from '@/lib/sellingZip';
+import { countyCountsFor, sellingZipFor } from '@/lib/sellingZipLive';
+import { TEXTER_HEADERS, texterPhones, texterRow, usablePhoneCount } from '@/lib/texterFile';
+import { validateTexterExport } from '@/lib/texterValidation';
+import { downloadCsv, toTexterCsv } from '@/lib/csv';
 import { formatCount } from '@/lib/format';
 
 type Tab = 'import' | 'city' | 'history' | 'export';
@@ -75,21 +77,49 @@ export function ImportExport() {
 }
 
 function ExportBuilder() {
-  const { data, isPending, isError, refetch } = useRecordsQuery();
   const [county, setCounty] = useState('');
   const [checkingOptOuts, setCheckingOptOuts] = useState(false);
   const [exportNote, setExportNote] = useState<string | null>(null);
   const [acres, setAcres] = useState('0.25');
+  const [filePreview, setFilePreview] = useState<{ rows: string[][]; total: number } | null>(null);
 
-  const records = useMemo(() => data?.data ?? [], [data]);
-  const counties = useMemo(() => [...new Set(records.map((r) => `${r.county}|${r.state}`))].sort(), [records]);
-  const scoped = useMemo(
-    () => (county ? records.filter((r) => `${r.county}|${r.state}` === county) : records),
-    [records, county],
+  // The county list comes from the small place list; only the chosen county's properties are loaded.
+  const placeOptions = usePropertyFilterOptionsQuery();
+  const counties = useMemo(
+    () => [...new Set((placeOptions.data?.places ?? []).map((p) => `${p.county}|${p.state}`))].sort(),
+    [placeOptions.data],
   );
+  const [countyName, countyState] = county ? county.split('|') : ['', ''];
+  const countyQuery = useCountyRecordsQuery(countyState, countyName);
+  const data = countyQuery.data;
+  const isPending = !county ? false : countyQuery.isPending;
+  const isError = countyQuery.isError;
+  const refetch = countyQuery.refetch;
+  const records = useMemo(() => data?.data ?? [], [data]);
+  const scoped = records;
   const suppressed = useSuppressedPhonesQuery();
   const plan = useMemo(() => planCampaignExport(scoped, suppressed.data), [scoped, suppressed.data]);
-  const preview = plan.included.slice(0, 8);
+
+  if (!county) {
+    return (
+      <div className="card p-5">
+        <label className="flex flex-col gap-1.5 text-xs font-medium text-muted-foreground">
+          County
+          <SearchableSelect
+            ariaLabel="County"
+            placeholder="Choose a county"
+            value={county}
+            onChange={(value) => { setCounty(value); setFilePreview(null); }}
+            options={counties.map((c) => {
+              const [name, state] = c.split('|');
+              return { value: c, label: `${name}, ${state}` };
+            })}
+          />
+        </label>
+        <p className="mt-3 text-xs text-muted-foreground">Only the chosen county is loaded, so the export opens quickly.</p>
+      </div>
+    );
+  }
 
   if (isPending) return <CardSkeleton rows={6} />;
 
@@ -107,38 +137,59 @@ function ExportBuilder() {
 
   const scopeName = county ? county.split('|')[0] : 'All';
   const exportFile = async () => {
-    setCheckingOptOuts(true);
     setExportNote(null);
-    const fresh = await freshExportPlan(scoped);
-    setCheckingOptOuts(false);
-    if (!fresh.ok) {
-      setExportNote(fresh.message);
+    const acresValue = Number(acres);
+    if (!acres.trim() || !Number.isFinite(acresValue) || acresValue < 0) {
+      setExportNote('Enter the acres as a number, for example 0.25. It is used in the file name.');
       return;
     }
-    const stamp = new Date().toISOString().slice(0, 10);
-    // Texter file (Cherokee layout): one row per lot, up to six phones per row, Land Portal fields, Selling Zip last.
-    const suppressed = await getSuppressedPhones();
-    const fields = await getTexterFields(fresh.plan.included.map((record) => record.id));
-    const rows = fresh.plan.included.map((record) =>
-      texterRow(record, fields.get(record.id), texterPhones(record, suppressed), sellingZipForRecord(record.county, record.state, record.zip)),
-    );
-    const name = county
-      ? texterFileName({ state: county.split('|')[1], county: scopeName, date: new Date(), acres: Number(acres) || 0 })
-      : `SmarterContact_${scopeName}_${stamp}`;
-    downloadCsv(`${name}.csv`, toCsv([...TEXTER_HEADERS], rows));
-    setExportNote(`Opt-out list checked at ${new Date(fresh.checkedAt).toLocaleTimeString()}. ${fresh.plan.included.length.toLocaleString('en-US')} records exported.`);
+    setCheckingOptOuts(true);
+    try {
+      setExportNote('Checking the stored opt-out list…');
+      const loadedSuppressed = suppressed.data ?? (await getSuppressedPhones());
+      const fresh = await freshExportPlan(scoped, loadedSuppressed);
+      if (!fresh.ok) {
+        setExportNote(fresh.message);
+        return;
+      }
+      setExportNote('Preparing the file and looking up Selling Zip counts from Land Portal. This can take a few minutes for a large county.');
+      const stamp = new Date().toISOString().slice(0, 10);
+      const fields = await getTexterFields(fresh.plan.included.map((record) => record.id));
+      const counts = await countyCountsFor(fresh.plan.included);
+      const candidates = fresh.plan.included.map((record) => {
+        const phones = texterPhones(record, loadedSuppressed);
+        const row = texterRow(record, fields.get(record.id), phones, sellingZipFor(record, counts.fipsByKey, counts.snapshot));
+        return { id: record.id, apn: record.apn, row, usablePhones: usablePhoneCount(record, loadedSuppressed) };
+      });
+      const check = validateTexterExport([...TEXTER_HEADERS], candidates, county ? { county: scopeName, state: county.split('|')[1] } : undefined);
+      setFilePreview(check.blocked ? null : { rows: candidates.slice(0, 8).map((c) => c.row), total: candidates.length });
+      if (check.blocked) {
+        setExportNote(`The file was not created: ${check.structureIssues.map((i) => i.message).join(' ')}`);
+        return;
+      }
+      const rows = candidates.map((c) => c.row);
+      const name = county
+        ? texterFileName({ state: county.split('|')[1], county: scopeName, date: new Date(), acres: acresValue })
+        : `SmarterContact_${scopeName}_${stamp}`;
+      downloadCsv(`${name}.csv`, toTexterCsv([...TEXTER_HEADERS], rows));
+      setExportNote(`Opt-out list checked at ${new Date(fresh.checkedAt).toLocaleTimeString()}. ${check.totalRows.toLocaleString('en-US')} rows exported: ${check.validRows.toLocaleString('en-US')} ready, ${check.reviewRows.toLocaleString('en-US')} flagged for review (missing Selling Zip, name, phone, or extra phones). Scope check: all rows are in ${scopeName}.`);
+    } catch (error) {
+      setExportNote(`The file could not be prepared: ${error instanceof Error ? error.message : String(error)}. Try again.`);
+    } finally {
+      setCheckingOptOuts(false);
+    }
   };
 
   return (
     <div className="space-y-6">
-      <div className="card grid gap-4 p-5 md:grid-cols-[1fr_auto] md:items-end">
-        <label className="flex flex-col gap-1.5 text-xs font-medium text-muted-foreground">
+      <div className="card flex flex-wrap items-end gap-4 p-5">
+        <label className="flex min-w-[240px] flex-1 flex-col gap-1.5 text-xs font-medium text-muted-foreground">
           Scope
           <SearchableSelect
             ariaLabel="Scope"
             placeholder="All counties"
             value={county}
-            onChange={setCounty}
+            onChange={(value) => { setCounty(value); setFilePreview(null); }}
             options={counties.map((c) => {
               const [name, state] = c.split('|');
               return { value: c, label: `${name}, ${state}` };
@@ -148,7 +199,7 @@ function ExportBuilder() {
         <label className="flex flex-col gap-1.5 text-xs font-medium text-muted-foreground">
           Acres (file name)
           <input
-            className="input w-28"
+            className="field h-9 w-28"
             inputMode="decimal"
             value={acres}
             onChange={(e) => setAcres(e.target.value)}
@@ -186,19 +237,23 @@ function ExportBuilder() {
           <h2 id="export-preview" className="text-base font-semibold">
             Preview
           </h2>
-          <p className="text-xs text-muted-foreground">Exact columns in the file. First {preview.length} of {formatCount(plan.included.length)} rows.</p>
+          <p className="text-xs text-muted-foreground">
+            {filePreview
+              ? `Exact columns and rows in the file. First ${filePreview.rows.length} of ${formatCount(filePreview.total)} rows.`
+              : `Click Download to build the file. The preview then shows the exact rows that go into it.`}
+          </p>
         </div>
-        {preview.length === 0 ? (
+        {!filePreview ? (
           <div className="p-4">
-            <EmptyState title="No eligible records" description="Everything in this scope is excluded. See the reasons above." />
+            <EmptyState title="Not built yet" description="The preview is created with the file, so it always matches what is downloaded." />
           </div>
         ) : (
           <div className="overflow-x-auto p-4">
             <table className="w-full min-w-[640px] text-left text-xs">
-              <caption className="sr-only">SmarterContact export preview</caption>
+              <caption className="sr-only">Texter file preview</caption>
               <thead>
                 <tr className="border-b border-border text-muted-foreground">
-                  {SMARTERCONTACT_HEADERS.map((h) => (
+                  {TEXTER_HEADERS.map((h) => (
                     <th key={h} scope="col" className="px-2 py-2 font-medium">
                       {h}
                     </th>
@@ -206,22 +261,17 @@ function ExportBuilder() {
                 </tr>
               </thead>
               <tbody>
-                {preview.map((record) => (
-                  <tr key={record.id} className="border-b border-border last:border-0">
-                    {toSmarterContactRow(record, sellingZipForRecord(record.county, record.state, record.zip)).map((value, i) => (
+                {filePreview.rows.map((row, r) => (
+                  <tr key={r} className="border-b border-border last:border-0">
+                    {row.map((value, i) => (
                       <td key={i} className="px-2 py-2">
-                        {value === '' ? <span className="text-muted-foreground">—</span> : value}
+                        {value === "" ? <span className="text-muted-foreground">—</span> : value}
                       </td>
                     ))}
                   </tr>
                 ))}
               </tbody>
             </table>
-            {preview.some((r) => r.ownerType !== 'Individual') && (
-              <p className="mt-3 text-xs text-muted-foreground">
-                Organization owners keep their full company name in First Name, as SmarterContact requires.
-              </p>
-            )}
           </div>
         )}
       </section>

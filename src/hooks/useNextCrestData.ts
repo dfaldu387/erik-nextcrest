@@ -4,7 +4,7 @@ import { useAccountScope } from '@/lib/accountScope';
 import { DASHBOARD_STALE_MS } from '@/lib/queryClient';
 import { getTouchSummaryMap } from '@/services/followUpEngine';
 import { getAccountPropertyIds, getLeadGroups, getMarketingSplit, getPropertyFacts, getPropertyAccounts,
-  getPropertyLabels, listConversationNotes } from '@/services/nextcrestData';
+  getPropertyLabels, listConversationNotes, getCountyRecords } from '@/services/nextcrestData';
 import {
   getActivity,
   getDashboardSummary,
@@ -27,6 +27,10 @@ import {
 // The full property list is the heaviest read in the app (every property, page by page, with owners and phones). Each page
 // already retries on its own, so the query itself does not retry the whole list again, and it is not refetched while this
 // tab has it (the service keeps it in memory; it is cleared when the user changes).
+export function useCountyRecordsQuery(state: string, county: string) {
+  return useQuery({ queryKey: ['county-records', state, county], queryFn: () => getCountyRecords(state, county), enabled: !!county, retry: false, staleTime: 5 * 60_000 });
+}
+
 export function useRecordsQuery() {
   return useQuery({ queryKey: ['records'], queryFn: getRecords, retry: false, staleTime: Infinity });
 }

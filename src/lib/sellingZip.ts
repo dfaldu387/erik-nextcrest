@@ -26,8 +26,14 @@ export const SNAPSHOT_COUNTY_FIPS: Record<string, string> = {
 };
 
 /** The flag for one record's ZIP inside its county, using the snapshot. Unknown county or ZIP is NO. */
-export function sellingZipForRecord(county: string, state: string, zip: string | null | undefined, snapshot = SELLING_ZIP_SNAPSHOT): SellingZipFlag {
-  const fips = SNAPSHOT_COUNTY_FIPS[`${county.trim()}|${state.trim().toUpperCase()}`];
+export function sellingZipForRecord(
+  county: string,
+  state: string,
+  zip: string | null | undefined,
+  snapshot = SELLING_ZIP_SNAPSHOT,
+  fipsByKey: Record<string, string> = SNAPSHOT_COUNTY_FIPS,
+): SellingZipFlag {
+  const fips = fipsByKey[`${county.trim()}|${state.trim().toUpperCase()}`];
   if (!fips || !zip) return 'NO';
   return sellingZipFlag(snapshot[fips]?.[zip.trim()]);
 }

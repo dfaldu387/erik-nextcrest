@@ -49,7 +49,7 @@ const FIELD_SOURCES: Record<string, string[]> = {
   Hyperlink: ['Hyperlink'],
   'FEMA Flood Zone': ['FEMA Flood Zone', 'FEMA Flood Coverage'],
   Zoning: ['Zoning'],
-  'TLP Value': ['TLP Value'],
+  'TLP Value': ['TLP Estimate', 'TLP Value'],
   'Road Frontage': ['Road Frontage'],
 };
 
@@ -90,11 +90,23 @@ export function texterPhones(record: LandRecord, suppressed: ReadonlySet<string>
   return usable.slice(0, TEXTER_MAX_PHONES);
 }
 
+/** How many usable numbers a lot has, before the six-number limit (for the validation summary). */
+export function usablePhoneCount(record: LandRecord, suppressed: ReadonlySet<string>): number {
+  const list = record.phoneList && record.phoneList.length > 0 ? record.phoneList : record.phone ? [{ number: record.phone, lineType: null }] : [];
+  const seen = new Set<string>();
+  for (const p of list) {
+    const phone = normalizePhone(p.number);
+    if (!phone || suppressed.has(phone) || LANDLINE.test(p.lineType ?? '')) continue;
+    seen.add(phone);
+  }
+  return record.ownerVerification === 'verified' ? Math.min(seen.size, 1) : seen.size;
+}
+
 /**
  * One texter row. fields are the lot's Land Portal fields (properties.import_fields); anything missing falls back to the
  * record. sellingZip is YES or NO.
  */
-export function texterRow(record: LandRecord, fields: Record<string, unknown> | undefined, phones: readonly string[], sellingZip: 'YES' | 'NO'): string[] {
+export function texterRow(record: LandRecord, fields: Record<string, unknown> | undefined, phones: readonly string[], sellingZip: 'YES' | 'NO' | ''): string[] {
   // Land Portal's own first and last name are used first, because splitting the owner name can put them the wrong way round.
   const owner = formatOwnerParts(splitOwner(record.ownerName));
   const fullName = field(fields, FIELD_SOURCES['Owner Full Name']) || text(record.ownerName);

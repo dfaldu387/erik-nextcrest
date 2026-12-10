@@ -96,3 +96,15 @@ export function downloadCsv(filename: string, content: string): void {
   URL.revokeObjectURL(url);
 }
 
+
+// The texter file: like toCsv, but plain numbers (including negative coordinates such as longitude) are written as they
+// are. The formula guard still applies to text cells, so a name that starts with "=" is protected.
+export function toTexterCsv(headers: string[], rows: (string | number | null | undefined)[][]): string {
+  const cell = (value: string | number | null | undefined) => {
+    const text = value == null ? '' : String(value);
+    if (/^-?\d+(\.\d+)?$/.test(text)) return text;
+    return escapeCsvCell(text);
+  };
+  const lines = [headers, ...rows].map((line) => line.map(cell).join(','));
+  return `﻿${lines.join('\r\n')}`;
+}
