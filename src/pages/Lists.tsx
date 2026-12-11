@@ -6,8 +6,7 @@ import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { SearchableMultiSelect } from '@/components/ui/SearchableMultiSelect';
 import { normalizeZip } from '@/lib/zip';
 import { CardSkeleton, ErrorState } from '@/components/ui/States';
-import { PartialRecordsNotice } from '@/components/ui/PartialRecordsNotice';
-import { useScopedRecords, useSuppressedPhonesQuery } from '@/hooks/useNextCrestData';
+import { useCountyRecordsQuery, usePropertyFilterOptionsQuery, useSuppressedPhonesQuery } from '@/hooks/useNextCrestData';
 import { EXCLUSION_REASONS, SMARTERCONTACT_HEADERS, planCampaignExport, toSmarterContactRow } from '@/lib/campaignExport';
 import { freshExportPlan } from '@/lib/exportOptOuts';
 import { downloadCsv, toCsv } from '@/lib/csv';
@@ -22,17 +21,27 @@ import type { MarketingStatus } from '@/data/types';
 const inputClass = 'field w-full';
 
 export function Lists() {
-  const { data, isPending, isError, refetch, partial, loadedCount } = useScopedRecords({ allowPartial: true });
+  // Only the chosen county is loaded. The state and county lists come from the place list, so nothing else is read.
   const [filters, setFilters] = useState<ListFilters>(emptyFilters);
+  const placeOptions = usePropertyFilterOptionsQuery();
+  const countyReady = !!filters.state && !!filters.county;
+  const countyQuery = useCountyRecordsQuery(filters.state, filters.county);
+  const data = countyReady ? countyQuery.data : undefined;
+  const isPending = countyReady ? countyQuery.isPending : false;
+  const isError = countyReady ? countyQuery.isError : false;
+  const refetch = countyQuery.refetch;
+  const partial = false;
+  const loadedCount = data?.data.length ?? 0;
   const [saved, setSaved] = useState<SavedList[]>(() => loadSavedLists());
   const [name, setName] = useState('');
   const [message, setMessage] = useState<string | null>(null);
 
   const records = useMemo(() => data?.data ?? [], [data]);
-  const states = useMemo(() => [...new Set(records.map((r) => r.state))].sort(), [records]);
+  const places = placeOptions.data?.places ?? [];
+  const states = useMemo(() => [...new Set(places.map((p) => p.state))].sort(), [places]);
   const counties = useMemo(
-    () => [...new Set(records.filter((r) => !filters.state || r.state === filters.state).map((r) => r.county))].sort(),
-    [records, filters.state],
+    () => [...new Set(places.filter((p) => !filters.state || p.state === filters.state).map((p) => p.county))].sort(),
+    [places, filters.state],
   );
   // ZIP codes that exist in the chosen state and county.
   const zipOptions = useMemo(
@@ -93,7 +102,7 @@ export function Lists() {
     setExportNote(`Opt-out list checked at ${new Date(fresh.checkedAt).toLocaleTimeString()}. ${fresh.plan.included.length.toLocaleString('en-US')} records exported.`);
   };
 
-  if (isPending) {
+  if (countyReady && isPending) {
     return (
       <div className="space-y-6">
         <PageHeader title="Lists" description="Build a list, see what gets excluded, and export it." />
@@ -102,11 +111,11 @@ export function Lists() {
     );
   }
 
-  if (isError) {
+  if (countyReady && isError) {
     return (
       <div className="space-y-6">
         <PageHeader title="Lists" description="Build a list, see what gets excluded, and export it." />
-        <ErrorState message="Records could not be loaded for list building." onRetry={() => refetch()} />
+        <ErrorState message="Records could not be loaded for this county." onRetry={() => refetch()} />
       </div>
     );
   }
@@ -119,7 +128,10 @@ export function Lists() {
         description="Filter the properties, check who is excluded and why, then export a campaign-ready file."
       />
 
-      {partial && <PartialRecordsNotice loaded={loadedCount} />}
+      {!countyReady && (
+        <div className="card p-5 text-sm text-muted-foreground">Choose a state and county below to load its properties. Only that county is read, so the page opens quickly.</div>
+      )}
+      {countyReady && !isPending && <p className="text-xs text-muted-foreground">{formatCount(loadedCount)} properties loaded for {filters.county}, {filters.state}.</p>}
 
       <div className="grid gap-6 xl:grid-cols-3">
         <section className="card space-y-4 p-5 xl:col-span-2" aria-labelledby="builder-heading">

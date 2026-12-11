@@ -1,15 +1,12 @@
-import { useQueryClient } from '@tanstack/react-query';
-import { Check, MoreHorizontal, Send, User, X } from 'lucide-react';
-import { useEffect, useState } from 'react';
+import { Check, MoreHorizontal, User, X } from 'lucide-react';
+import { useState } from 'react';
 import { Link } from 'react-router-dom';
+import { useQueryClient } from '@tanstack/react-query';
 import { useConversationMessagesQuery, useConversationNotesQuery, usePropertyFactsQuery } from '@/hooks/useNextCrestData';
 import { AccountBadge } from '@/components/inbox/AccountBadge';
 import { useAccountScope } from '@/lib/accountScope';
 import { accountName, fullPropertyAddress } from '@/lib/inboxFilters';
-import { ContactFieldsForm } from '@/components/inbox/ContactFieldsForm';
 import { formatDate } from '@/lib/format';
-import { refreshConversationFromSmarterContact, type OpenRefreshState } from '@/lib/scRefresh';
-import { sendReply, setConversationRead } from '@/lib/scActions';
 import { addConversationNote, addPhoneToDoNotCall } from '@/services/nextcrestData';
 import type { InboxRecord, ThreadMessage } from '@/services/nextcrestData';
 
@@ -288,67 +285,9 @@ function Bubble({ message }: { message: ThreadMessage }) {
 export function ConversationPanel({ row, onClose }: { row: InboxRecord; onClose: () => void }) {
   const [tab, setTab] = useState<PanelTab>('messages');
   const messages = useConversationMessagesQuery(row.contactId);
-  const queryClient = useQueryClient();
-  const [refreshState, setRefreshState] = useState<OpenRefreshState>('loading');
-  const [draft, setDraft] = useState('');
-  const [confirming, setConfirming] = useState(false);
-  const [sending, setSending] = useState(false);
-  const [marking, setMarking] = useState(false);
-  const [actionError, setActionError] = useState<string | null>(null);
-  const isUnread = row.folders.includes('unread');
-  const optedOut = row.folders.includes('opted_out');
-
-  const refreshInbox = () => {
-    void queryClient.invalidateQueries({ queryKey: ['inbox-messages', row.contactId] });
-    void queryClient.invalidateQueries({ queryKey: ['inbox'] });
-    void queryClient.invalidateQueries({ queryKey: ['inbox-counts'] });
-  };
-
-  // Sending needs a second click: a reply is a real text to the contact.
-  const confirmSend = async () => {
-    const text = draft.trim();
-    if (!text) return;
-    setSending(true);
-    setActionError(null);
-    const result = await sendReply(row.contactId, text);
-    setSending(false);
-    setConfirming(false);
-    if (result.ok) {
-      setDraft('');
-      refreshInbox();
-    } else {
-      setActionError(result.retryAfterSeconds ? `${result.message} You can try again in ${result.retryAfterSeconds} seconds.` : result.message);
-    }
-  };
-
-  const toggleRead = async () => {
-    setMarking(true);
-    setActionError(null);
-    const result = await setConversationRead(row.contactId, isUnread);
-    setMarking(false);
-    if (result.ok) refreshInbox();
-    else setActionError(result.message);
-  };
   const name = row.name || row.ownerName || formatPhone(row.phone);
   const { accounts } = useAccountScope();
   const groups = groupByDay(messages.data ?? []);
-
-  // Opening a conversation asks the local sync for its latest messages, then reloads the thread and the list row.
-  useEffect(() => {
-    let active = true;
-    setRefreshState('loading');
-    refreshConversationFromSmarterContact(row.contactId).then((state) => {
-      if (!active) return;
-      setRefreshState(state);
-      if (state === 'ok') {
-        void queryClient.invalidateQueries({ queryKey: ['inbox-messages', row.contactId] });
-        void queryClient.invalidateQueries({ queryKey: ['inbox'] });
-      }
-    });
-    return () => {
-      active = false;
-    };
-  }, [row.contactId, queryClient]);
 
   return (
     <aside
@@ -366,14 +305,6 @@ export function ConversationPanel({ row, onClose }: { row: InboxRecord; onClose:
             <AccountBadge name={accountName(row.accountId, accounts)} />
           </div>
         </div>
-        <button
-          type="button"
-          onClick={toggleRead}
-          disabled={marking}
-          className="shrink-0 whitespace-nowrap rounded-md border border-border px-2.5 py-1 text-xs font-medium hover:bg-accent disabled:opacity-50"
-        >
-          {isUnread ? 'Mark read' : 'Mark unread'}
-        </button>
         <ContactMenu phone={row.phone} />
         <button type="button" onClick={onClose} aria-label="Close conversation" className="shrink-0 rounded-md p-1.5 hover:bg-accent">
           <X size={16} aria-hidden />
@@ -404,11 +335,7 @@ export function ConversationPanel({ row, onClose }: { row: InboxRecord; onClose:
             {messages.isError && <p role="alert" className="text-center text-sm text-red-600 dark:text-red-400">Messages could not be loaded.</p>}
             {!messages.isPending && !messages.isError && groups.length === 0 && (
               <p className="text-center text-sm text-muted-foreground">
-                {refreshState === 'loading'
-                  ? 'Loading messages from SmarterContact…'
-                  : refreshState === 'unavailable'
-                    ? 'Messages could not be loaded from SmarterContact right now. Try opening the conversation again.'
-                    : 'No messages in this conversation.'}
+                No messages in this conversation.
               </p>
             )}
             {groups.map((group) => (
@@ -420,57 +347,11 @@ export function ConversationPanel({ row, onClose }: { row: InboxRecord; onClose:
               </div>
             ))}
           </div>
-          <div className="space-y-2 border-t border-border p-3">
-            {actionError && (
-              <p role="alert" className="text-xs text-red-600 dark:text-red-400">
-                {actionError}
-              </p>
-            )}
-            {confirming && (
-              <div className="flex flex-wrap items-center justify-between gap-2 rounded-lg bg-accent px-3 py-2 text-sm">
-                <span>Send this text to {row.name || formatPhone(row.phone)} through SmarterContact?</span>
-                <span className="flex gap-2">
-                  <button type="button" onClick={() => setConfirming(false)} disabled={sending} className="rounded-md border border-border px-3 py-1 text-xs hover:bg-card">
-                    Cancel
-                  </button>
-                  <button type="button" onClick={confirmSend} disabled={sending} className="rounded-md bg-primary px-3 py-1 text-xs font-medium text-primary-foreground disabled:opacity-50">
-                    {sending ? 'Sending…' : 'Send now'}
-                  </button>
-                </span>
-              </div>
-            )}
-            <div className="flex items-end gap-2 rounded-2xl border border-border px-3 py-2">
-              <textarea
-                aria-label="Reply"
-                disabled={optedOut || sending}
-                rows={2}
-                value={draft}
-                onChange={(e) => {
-                  setDraft(e.target.value);
-                  setConfirming(false);
-                }}
-                placeholder={optedOut ? 'This contact has opted out' : 'Write a reply'}
-                maxLength={1000}
-                className="min-h-[2.5rem] flex-1 resize-none bg-transparent text-sm outline-none disabled:cursor-not-allowed"
-              />
-              <button
-                type="button"
-                aria-label="Send"
-                onClick={() => setConfirming(true)}
-                disabled={optedOut || sending || draft.trim().length === 0 || confirming}
-                className="rounded-full bg-primary p-2 text-primary-foreground disabled:opacity-50"
-              >
-                <Send size={14} aria-hidden />
-              </button>
-            </div>
-            <p className="text-[11px] text-muted-foreground">Sent through SmarterContact. The contact must have written in the last 7 days.</p>
-          </div>
         </>
       )}
 
       {tab === 'info' && (
         <div className="min-h-0 flex-1 overflow-y-auto">
-          <ContactFieldsForm contactId={row.contactId} phone={row.phone} labels={row.labels} propertyId={row.propertyId} />
       {tab === 'info' && (
         <dl className="space-y-4 overflow-y-auto px-4 py-4 text-sm">
           <div>

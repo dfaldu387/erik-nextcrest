@@ -1,7 +1,13 @@
 import { useQuery } from '@tanstack/react-query';
 import { createContext, useContext, useMemo, useState, type ReactNode } from 'react';
 import { useAuth } from '@/lib/auth';
-import { listScAccounts, type ScAccount } from '@/lib/scAccounts';
+export interface ScAccount {
+  id: string;
+  label: string;
+  profileId: string | null;
+  enabled: boolean;
+  accessExpiresAt: string | null;
+}
 import { getMyScAccounts } from '@/services/nextcrestData';
 
 // The SmarterContact account the screens show. null means all accounts.
@@ -38,11 +44,7 @@ export function AccountScopeProvider({ children }: { children: ReactNode }) {
     queryFn: async (): Promise<ScAccount[]> => {
       // Every user gets the names of the accounts they may see (migration 087), so Primary and Z can be told apart.
       const mine = await getMyScAccounts();
-      if (mine !== null) return mine.map((a) => ({ id: a.id, label: a.label, profileId: null, enabled: true, accessExpiresAt: null }));
-      // Older database without my_sc_accounts: only an admin can list the accounts.
-      const result = await listScAccounts();
-      if (!result.ok) throw new Error(result.message);
-      return result.data.accounts.filter((a) => a.enabled);
+      return (mine ?? []).map((a) => ({ id: a.id, label: a.label, profileId: null, enabled: true, accessExpiresAt: null }));
     },
     staleTime: 5 * 60_000,
     retry: 1,

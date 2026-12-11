@@ -5,7 +5,6 @@ import { ConversationPanel } from '@/components/inbox/ConversationPanel';
 import { LabelPicker } from '@/components/inbox/LabelPicker';
 import { ExportDialog } from '@/components/ui/ExportDialog';
 import { setConversationLabelsLocal } from '@/services/nextcrestData';
-import { syncConversationsNow } from '@/lib/scSyncNow';
 import { InboxFilterDialog } from '@/components/inbox/InboxFilterDialog';
 import { type Column, DataTable, type SortState } from '@/components/ui/DataTable';
 import { PageHeader } from '@/components/ui/PageHeader';
@@ -127,23 +126,6 @@ export function Inbox() {
   const options = useInboxFilterOptionsQuery();
   const queryClient = useQueryClient();
   const [labelError, setLabelError] = useState<string | null>(null);
-  const [syncNote, setSyncNote] = useState<string | null>(null);
-  const syncNow = useMutation({
-    mutationFn: syncConversationsNow,
-    onMutate: () => setSyncNote(null),
-    onSuccess: (result) => {
-      if (result.ok) {
-        setSyncNote(
-          result.more
-            ? `Synced part of the list at ${formatTime(result.at)}. Press Sync now again to continue.`
-            : `Whole list synced at ${formatTime(result.at)}.`,
-        );
-        void queryClient.invalidateQueries({ queryKey: ['inbox'] });
-      } else {
-        setSyncNote(result.message);
-      }
-    },
-  });
   const saveLabels = useMutation({
     mutationFn: (v: { contactId: string; labels: string[] }) => setConversationLabelsLocal(v.contactId, v.labels),
     onMutate: () => setLabelError(null),
@@ -324,15 +306,7 @@ export function Inbox() {
       <PageHeader
         breadcrumbs={[{ label: 'Command Center', to: '/dashboard' }, { label: 'Inbox' }]}
         title="Inbox"
-        description={`SmarterContact conversations. Last synced ${data?.lastSynced ? formatDate(data.lastSynced) : 'never'}. Replies are sent in SmarterContact.`}
-        actions={
-          <div className="flex items-center gap-2">
-            {syncNote && <span role="status" className="text-xs text-muted-foreground">{syncNote}</span>}
-            <button type="button" className="btn-secondary h-9 px-3" disabled={syncNow.isPending} onClick={() => syncNow.mutate()}>
-              {syncNow.isPending ? 'Syncing…' : 'Sync now'}
-            </button>
-          </div>
-        }
+        description={`SmarterContact conversations. Last synced ${data?.lastSynced ? formatDate(data.lastSynced) : 'never'}. Replies are sent in SmarterContact. Messages are stored here; new ones arrive by webhook.`}
       />
 
       <div role="tablist" aria-label="Inbox folders" className="flex gap-1 overflow-x-auto border-b border-border [scrollbar-width:none] [&::-webkit-scrollbar]:hidden">
