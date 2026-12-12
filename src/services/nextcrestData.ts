@@ -2333,6 +2333,19 @@ export async function alreadySkipTracedOwnerKeys(keys: string[]): Promise<Set<st
   return traced;
 }
 
+// Usable-phone check before ordering: which of these owner keys already have a usable number? (owners_with_usable_phone,
+// migration 120). An owner in this set is not ordered again. Asks the database in chunks.
+export async function ownersWithUsablePhone(keys: string[]): Promise<Set<string>> {
+  const usable = new Set<string>();
+  if (!supabase || keys.length === 0) return usable;
+  for (const part of chunk(keys, 200)) {
+    const { data, error } = await supabase.rpc('owners_with_usable_phone', { p_owner_keys: part });
+    if (error) throw new Error(`The usable-phone check could not run: ${error.message}`);
+    for (const row of (data ?? []) as { owner_key: string }[]) usable.add(row.owner_key);
+  }
+  return usable;
+}
+
 export interface PropertyChange {
   changedAt: string;
   field: string;

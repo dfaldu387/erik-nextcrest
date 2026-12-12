@@ -20,6 +20,18 @@ export interface SkipCandidate {
   propertyZip: string;
 }
 
+/**
+ * Drops owners who already have a usable phone (see owners_with_usable_phone, migration 120). Skip trace is only ordered
+ * where a usable number is missing. Returns the owners to order and how many were skipped.
+ */
+export function withoutUsablePhone(
+  candidates: SkipCandidate[],
+  ownersWithUsable: ReadonlySet<string>,
+): { toOrder: SkipCandidate[]; skippedUsable: number } {
+  const toOrder = candidates.filter((c) => !ownersWithUsable.has(c.ownerKey));
+  return { toOrder, skippedUsable: candidates.length - toOrder.length };
+}
+
 // Most owners in one order. Land Portal allows 50,000, but an order is a spend, so each one is kept reviewable.
 export const MAX_ORDER_OWNERS = 5000;
 

@@ -10,11 +10,12 @@ import { createSkipTrace, getSkipTrace, type SkipTraceCreated } from '@/lib/land
 import { confirmAction } from '@/lib/confirmDialog';
 import { downloadCsv, toCsv } from '@/lib/csv';
 import { formatCount, formatTime } from '@/lib/format';
-import { buildSkipTraceOrder, MAX_ORDER_OWNERS } from '@/lib/skipTraceOrder';
+import { buildSkipTraceOrder, MAX_ORDER_OWNERS, withoutUsablePhone } from '@/lib/skipTraceOrder';
 import {
   getPropertyFilterOptions,
   getSkipTraceCandidates,
   listSkipTraceOrders,
+  ownersWithUsablePhone,
   recordSkipTraceOrder,
   type SkipCandidateRow,
   type SkipStatus,
@@ -69,7 +70,13 @@ export function SkipTrace() {
 
   const order = useMutation<OrderOutcome, Error, void>({
     mutationFn: async () => {
-      const built = buildSkipTraceOrder(fresh, testMode);
+      // Skip owners who already have a usable phone. Only the rest are ordered (owners_with_usable_phone, migration 120).
+      const usable = await ownersWithUsablePhone(fresh.map((r) => r.ownerKey));
+      const { toOrder, skippedUsable } = withoutUsablePhone(fresh, usable);
+      if (toOrder.length === 0) {
+        throw new Error(`All ${skippedUsable.toLocaleString('en-US')} owners already have a usable phone, so nothing was ordered.`);
+      }
+      const built = buildSkipTraceOrder(toOrder, testMode);
       const created = (await createSkipTrace(built.request)).data;
       try {
         await recordSkipTraceOrder({ jobId: created.skip_trace_id, testMode: created.test_mode, tokensLeft: created.tokens_left, owners: built.owners });

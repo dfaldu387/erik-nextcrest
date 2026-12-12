@@ -6,6 +6,7 @@ import { ImportWizard } from '@/components/import/ImportWizard';
 import { MarketingPlatformHistory } from '@/components/import/MarketingPlatformHistory';
 import { UploadLog } from '@/components/import/UploadLog';
 import { SmarterContactHistory } from '@/components/import/SmarterContactHistory';
+import { SmarterContactLabelsImport } from '@/components/import/SmarterContactLabelsImport';
 import { PageHeader } from '@/components/ui/PageHeader';
 import { SearchableSelect } from '@/components/ui/SearchableSelect';
 import { CardSkeleton, EmptyState, ErrorState } from '@/components/ui/States';
@@ -68,6 +69,7 @@ export function ImportExport() {
       {tab === 'history' && (
         <div className="space-y-6">
           <SmarterContactHistory />
+          <SmarterContactLabelsImport />
           <MarketingPlatformHistory />
         </div>
       )}
