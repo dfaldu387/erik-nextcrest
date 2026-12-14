@@ -1,0 +1,372 @@
+// NextCrest owned-parcels connector for claude.ai (remote MCP over HTTP, OAuth 2.1 with PKCE).
+// Same shape as the Top Agent Tracker connector: a read-only MCP server, an OAuth approval page where the
+// super admin signs in, and tokens that only allow read-only tools.
+//
+// Tool: check_owned_parcels(state, county, apns) -> which APNs we already own. Returns keys only, no owner data.
+//
+// Endpoints (base = <SUPABASE_URL>/functions/v1/owned-parcels-mcp):
+//   /.well-known/oauth-protected-resource      resource metadata
+//   /.well-known/oauth-authorization-server    authorization server metadata
+//   /oauth/register   POST   dynamic client registration (stateless: client_id is a signed token)
+//   /oauth/authorize  GET    login page;  POST  signs in as an admin profile, then redirects with a code
+//   /oauth/token      POST   exchanges the code (PKCE S256) for a 1-hour access token
+//   /mcp              POST   JSON-RPC: initialize, ping, tools/list, tools/call (needs a Bearer token)
+//
+// Optional secret: PUBLIC_BASE_URL=https://nextcrest.dev-build.in (the public address, when routed through the web host)
+// Deploy:  npx supabase functions deploy owned-parcels-mcp --no-verify-jwt --project-ref <ref>
+// Secret:  npx supabase secrets set MCP_SIGNING_SECRET=<random 48+ chars> --project-ref <ref>
+// (SUPABASE_URL, SUPABASE_ANON_KEY and SUPABASE_SERVICE_ROLE_KEY are provided by the platform.)
+
+const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? '';
+const ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
+const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
+const SIGNING_SECRET = Deno.env.get('MCP_SIGNING_SECRET') ?? '';
+// Public address that Claude connects to. Defaults to the Supabase function URL. Set PUBLIC_BASE_URL (for example
+// https://nextcrest.dev-build.in) when the web host forwards /mcp, /oauth/* and /.well-known/oauth-* to this function.
+const BASE = (Deno.env.get('PUBLIC_BASE_URL') || `${SUPABASE_URL}/functions/v1/owned-parcels-mcp`).replace(/\/+$/, '');
+const FN_PREFIX = '/owned-parcels-mcp';
+const SCOPE = 'mcp:admin';
+const PROTOCOL_VERSION = '2025-06-18';
+const NAME_RE = /^[A-Za-z][A-Za-z .'-]{0,63}$/;
+const MAX_APNS = 500;
+const enc = new TextEncoder();
+
+// ---------- signed tokens (HMAC-SHA256, stateless) ----------
+
+const b64u = (bytes: Uint8Array) =>
+  btoa(String.fromCharCode(...bytes)).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+const unb64u = (s: string) =>
+  Uint8Array.from(atob(s.replace(/-/g, '+').replace(/_/g, '/')), (c) => c.charCodeAt(0));
+
+async function hmacKey(): Promise<CryptoKey> {
+  return crypto.subtle.importKey('raw', enc.encode(SIGNING_SECRET), { name: 'HMAC', hash: 'SHA-256' }, false, [
+    'sign',
+    'verify',
+  ]);
+}
+
+async function sign(payload: Record<string, unknown>): Promise<string> {
+  const body = b64u(enc.encode(JSON.stringify(payload)));
+  const sig = new Uint8Array(await crypto.subtle.sign('HMAC', await hmacKey(), enc.encode(body)));
+  return `${body}.${b64u(sig)}`;
+}
+
+// Returns the payload when the signature is valid and the token has not expired. Otherwise null.
+async function verify(token: string, typ: string): Promise<Record<string, any> | null> {
+  const parts = token.split('.');
+  if (parts.length !== 2) return null;
+  let ok = false;
+  try {
+    ok = await crypto.subtle.verify('HMAC', await hmacKey(), unb64u(parts[1]), enc.encode(parts[0]));
+  } catch {
+    return null;
+  }
+  if (!ok) return null;
+  const payload = JSON.parse(new TextDecoder().decode(unb64u(parts[0])));
+  if (payload.typ !== typ) return null;
+  if (payload.exp && payload.exp < Math.floor(Date.now() / 1000)) return null;
+  return payload;
+}
+
+async function sha256b64u(text: string): Promise<string> {
+  return b64u(new Uint8Array(await crypto.subtle.digest('SHA-256', enc.encode(text))));
+}
+
+// ---------- helpers ----------
+
+const json = (status: number, body: unknown, extra: Record<string, string> = {}) =>
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...extra } });
+
+const html = (status: number, body: string) =>
+  new Response(body, { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+
+const esc = (s: string) =>
+  s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
+
+function apnKey(raw: string): string {
+  return String(raw ?? '').replace(/[\s\-._/]/g, '').toUpperCase();
+}
+
+function validRedirect(uri: string): boolean {
+  try {
+    const u = new URL(uri);
+    if (u.protocol === 'https:') return true;
+    return u.protocol === 'http:' && (u.hostname === 'localhost' || u.hostname === '127.0.0.1');
+  } catch {
+    return false;
+  }
+}
+
+// Admin check: the login must be a profile with role "admin". Returns the user id, or null.
+async function adminLogin(email: string, password: string): Promise<string | null> {
+  const r = await fetch(`${SUPABASE_URL}/auth/v1/token?grant_type=password`, {
+    method: 'POST',
+    headers: { apikey: ANON_KEY, 'Content-Type': 'application/json' },
+    body: JSON.stringify({ email, password }),
+  });
+  if (!r.ok) return null;
+  const session = await r.json();
+  const p = await fetch(`${SUPABASE_URL}/rest/v1/profiles?select=role&id=eq.${session.user.id}`, {
+    headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}` },
+  });
+  const rows = p.ok ? await p.json() : [];
+  return rows[0]?.role === 'admin' ? session.user.id : null;
+}
+
+// ---------- OAuth ----------
+
+function loginPage(params: Record<string, string>, error?: string): Response {
+  const hidden = Object.entries(params)
+    .map(([k, v]) => `<input type="hidden" name="${esc(k)}" value="${esc(v)}">`)
+    .join('');
+  return html(
+    200,
+    `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<title>NextCrest - connect Claude</title>
+<body style="font-family:system-ui;max-width:360px;margin:60px auto;padding:0 16px">
+<h2>Connect Claude to NextCrest</h2>
+<p>Sign in with your NextCrest admin account. Claude will get read-only access to the owned-parcel check.</p>
+${error ? `<p style="color:#b00020">${esc(error)}</p>` : ''}
+<form method="POST">${hidden}
+<label>Email<br><input name="email" type="email" required style="width:100%"></label><br><br>
+<label>Password<br><input name="password" type="password" required style="width:100%"></label><br><br>
+<button type="submit">Approve</button>
+</form></body>`,
+  );
+}
+
+async function registerClient(req: Request): Promise<Response> {
+  const body = await req.json().catch(() => null);
+  const uris: unknown = body?.redirect_uris;
+  if (!Array.isArray(uris) || uris.length === 0 || !uris.every((u) => typeof u === 'string' && validRedirect(u))) {
+    return json(400, { error: 'invalid_redirect_uri' });
+  }
+  const clientId = await sign({ typ: 'client', uris });
+  return json(201, {
+    client_id: clientId,
+    client_id_issued_at: Math.floor(Date.now() / 1000),
+    client_name: typeof body?.client_name === 'string' ? body.client_name.slice(0, 100) : 'Claude',
+    redirect_uris: uris,
+    grant_types: ['authorization_code'],
+    response_types: ['code'],
+    token_endpoint_auth_method: 'none',
+  });
+}
+
+async function checkAuthorizeParams(q: URLSearchParams): Promise<{ ok: true; params: Record<string, string> } | { ok: false; message: string }> {
+  const clientId = q.get('client_id') ?? '';
+  const redirectUri = q.get('redirect_uri') ?? '';
+  const challenge = q.get('code_challenge') ?? '';
+  const state = q.get('state') ?? '';
+  const client = await verify(clientId, 'client');
+  if (!client || !Array.isArray(client.uris) || !client.uris.includes(redirectUri)) {
+    return { ok: false, message: 'Unknown client or redirect URI.' };
+  }
+  if (q.get('response_type') !== 'code' || q.get('code_challenge_method') !== 'S256' || !challenge) {
+    return { ok: false, message: 'PKCE with S256 is required.' };
+  }
+  return {
+    ok: true,
+    params: { client_id: clientId, redirect_uri: redirectUri, code_challenge: challenge, state },
+  };
+}
+
+async function authorize(req: Request): Promise<Response> {
+  if (req.method === 'GET') {
+    const check = await checkAuthorizeParams(new URL(req.url).searchParams);
+    if (!check.ok) return html(400, `<p>${esc(check.message)}</p>`);
+    return loginPage(check.params);
+  }
+
+  // POST: sign in and issue a short-lived code
+  const form = await req.formData();
+  const params: Record<string, string> = {};
+  for (const k of ['client_id', 'redirect_uri', 'code_challenge', 'state']) params[k] = String(form.get(k) ?? '');
+  const search = new URLSearchParams({ ...params, response_type: 'code', code_challenge_method: 'S256' });
+  const check = await checkAuthorizeParams(search);
+  if (!check.ok) return html(400, `<p>${esc(check.message)}</p>`);
+
+  const userId = await adminLogin(String(form.get('email') ?? ''), String(form.get('password') ?? ''));
+  if (!userId) return loginPage(params, 'Sign-in failed, or this account is not an admin.');
+
+  const code = await sign({
+    typ: 'code',
+    sub: userId,
+    cid: params.client_id,
+    ru: params.redirect_uri,
+    cc: params.code_challenge,
+    exp: Math.floor(Date.now() / 1000) + 120,
+  });
+  const target = new URL(params.redirect_uri);
+  target.searchParams.set('code', code);
+  if (params.state) target.searchParams.set('state', params.state);
+  return Response.redirect(target.toString(), 302);
+}
+
+async function token(req: Request): Promise<Response> {
+  const form = await req.formData().catch(() => null);
+  if (!form || form.get('grant_type') !== 'authorization_code') {
+    return json(400, { error: 'unsupported_grant_type' });
+  }
+  const code = await verify(String(form.get('code') ?? ''), 'code');
+  if (!code) return json(400, { error: 'invalid_grant' });
+  if (code.cid !== form.get('client_id') || code.ru !== form.get('redirect_uri')) {
+    return json(400, { error: 'invalid_grant' });
+  }
+  const verifier = String(form.get('code_verifier') ?? '');
+  if (!verifier || (await sha256b64u(verifier)) !== code.cc) return json(400, { error: 'invalid_grant' });
+
+  const now = Math.floor(Date.now() / 1000);
+  const accessToken = await sign({ typ: 'access', sub: code.sub, scope: SCOPE, exp: now + 3600 });
+  return json(200, { access_token: accessToken, token_type: 'Bearer', expires_in: 3600, scope: SCOPE });
+}
+
+// ---------- MCP ----------
+
+const TOOL = {
+  name: 'check_owned_parcels',
+  description:
+    'Read-only. For one County (State + County) and a list of APNs, reports which parcels NextCrest already owns. ' +
+    'Matches on normalized APN (spaces, dashes, dots, underscores and slashes are ignored). Returns keys only, no owner data.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      state: { type: 'string', description: 'State name or code, e.g. "North Carolina" or "NC"' },
+      county: { type: 'string', description: 'County name, e.g. "Durham"' },
+      apns: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: MAX_APNS, description: 'APNs as written in Land Portal' },
+    },
+    required: ['state', 'county', 'apns'],
+    additionalProperties: false,
+  },
+  annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+};
+
+async function checkOwnedParcels(args: any) {
+  const state = String(args?.state ?? '');
+  const county = String(args?.county ?? '');
+  const apns: unknown = args?.apns;
+  if (!NAME_RE.test(state)) throw new Error('state must be a state name or code, letters only');
+  if (!NAME_RE.test(county)) throw new Error('county must be a county name, letters only');
+  if (!Array.isArray(apns) || apns.length === 0 || apns.length > MAX_APNS || !apns.every((a) => typeof a === 'string')) {
+    throw new Error(`apns must be 1 to ${MAX_APNS} strings`);
+  }
+  const list = apns as string[];
+  const keys = [...new Set(list.map(apnKey).filter(Boolean))];
+  const params = new URLSearchParams({
+    select: 'id,apn_normalized',
+    state: `ilike.${state}`,
+    county: `ilike.${county}`,
+    apn_normalized: `in.(${keys.map((k) => `"${k.replace(/"/g, '')}"`).join(',')})`,
+  });
+  const r = await fetch(`${SUPABASE_URL}/rest/v1/properties?${params}`, {
+    headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}` },
+  });
+  if (!r.ok) throw new Error(`lookup failed (HTTP ${r.status})`);
+  const rows: { id: string; apn_normalized: string }[] = await r.json();
+  const owned = new Map(rows.map((row) => [row.apn_normalized, row.id]));
+  const results = list.map((apn) => {
+    const k = apnKey(apn);
+    return { apn, owned: owned.has(k), property_id: owned.get(k) ?? null };
+  });
+  return { state, county, checked: list.length, owned_count: results.filter((x) => x.owned).length, results };
+}
+
+function rpcError(id: unknown, code: number, message: string) {
+  return { jsonrpc: '2.0', id: id ?? null, error: { code, message } };
+}
+
+async function handleRpc(msg: any): Promise<Record<string, unknown> | null> {
+  const isRequest = msg && typeof msg === 'object' && 'id' in msg && typeof msg.method === 'string';
+  if (!isRequest) return null; // notifications and responses get no reply
+  const id = msg.id;
+  try {
+    switch (msg.method) {
+      case 'initialize':
+        return {
+          jsonrpc: '2.0',
+          id,
+          result: {
+            protocolVersion: PROTOCOL_VERSION,
+            capabilities: { tools: {} },
+            serverInfo: { name: 'nextcrest-owned-parcels', version: '1.0.0' },
+            instructions:
+              'Read-only access to NextCrest owned parcels. Use check_owned_parcels with State, County and APNs before exporting from Land Portal.',
+          },
+        };
+      case 'ping':
+        return { jsonrpc: '2.0', id, result: {} };
+      case 'tools/list':
+        return { jsonrpc: '2.0', id, result: { tools: [TOOL] } };
+      case 'tools/call': {
+        if (msg.params?.name !== TOOL.name) return rpcError(id, -32602, 'Unknown tool');
+        try {
+          const data = await checkOwnedParcels(msg.params.arguments);
+          return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] } };
+        } catch (err) {
+          return { jsonrpc: '2.0', id, result: { isError: true, content: [{ type: 'text', text: `check_owned_parcels failed: ${(err as Error).message}` }] } };
+        }
+      }
+      default:
+        return rpcError(id, -32601, `Method not found: ${msg.method}`);
+    }
+  } catch (err) {
+    return rpcError(id, -32603, (err as Error).message);
+  }
+}
+
+async function mcp(req: Request): Promise<Response> {
+  const bearer = req.headers.get('authorization')?.match(/^Bearer (.+)$/i)?.[1] ?? '';
+  const session = bearer ? await verify(bearer, 'access') : null;
+  if (!session || session.scope !== SCOPE) {
+    return json(401, { error: 'unauthorized' }, {
+      'WWW-Authenticate': `Bearer resource_metadata="${BASE}/.well-known/oauth-protected-resource"`,
+    });
+  }
+  if (req.method !== 'POST') return json(405, { error: 'method_not_allowed' }, { Allow: 'POST' });
+
+  let body: unknown;
+  try {
+    body = await req.json();
+  } catch {
+    return json(400, rpcError(null, -32700, 'Parse error'));
+  }
+  const messages = Array.isArray(body) ? body : [body];
+  const replies = (await Promise.all(messages.map((m) => handleRpc(m)))).filter((r) => r !== null);
+  if (replies.length === 0) return new Response(null, { status: 202 });
+  return json(200, Array.isArray(body) ? replies : replies[0]);
+}
+
+// ---------- routing ----------
+
+Deno.serve(async (req) => {
+  if (!SUPABASE_URL || !ANON_KEY || !SERVICE_KEY || SIGNING_SECRET.length < 32) {
+    return json(500, { error: 'server_not_configured' });
+  }
+  const url = new URL(req.url);
+  const path = url.pathname.startsWith(FN_PREFIX) ? url.pathname.slice(FN_PREFIX.length) || '/' : url.pathname;
+
+  if (path === '/.well-known/oauth-protected-resource' || path === '/.well-known/oauth-protected-resource/mcp') {
+    return json(200, { resource: `${BASE}/mcp`, authorization_servers: [BASE], scopes_supported: [SCOPE], bearer_methods_supported: ['header'] });
+  }
+  if (path === '/.well-known/oauth-authorization-server') {
+    return json(200, {
+      issuer: BASE,
+      authorization_endpoint: `${BASE}/authorize`,
+      token_endpoint: `${BASE}/token`,
+      registration_endpoint: `${BASE}/register`,
+      response_types_supported: ['code'],
+      grant_types_supported: ['authorization_code'],
+      code_challenge_methods_supported: ['S256'],
+      token_endpoint_auth_methods_supported: ['none'],
+      scopes_supported: [SCOPE],
+    });
+  }
+  // Root paths (/authorize, /token, /register) are the ones advertised in the metadata; the /oauth/* paths still work.
+  if ((path === '/register' || path === '/oauth/register') && req.method === 'POST') return registerClient(req);
+  if ((path === '/authorize' || path === '/oauth/authorize') && (req.method === 'GET' || req.method === 'POST')) {
+    return authorize(req);
+  }
+  if ((path === '/token' || path === '/oauth/token') && req.method === 'POST') return token(req);
+  if (path === '/mcp') return mcp(req);
+  return json(404, { error: 'not_found' });
+});

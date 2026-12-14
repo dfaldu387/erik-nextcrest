@@ -1,0 +1,16 @@
+{
+  "name": "owned-parcels-mcp",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "Read-only MCP connector: checks owned parcels by State + County + APN, signed in as the app admin role.",
+  "main": "server.mjs",
+  "scripts": {
+    "start": "node server.mjs",
+    "smoke": "node smoke.mjs"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.19.0",
+    "zod": "^3.25.0"
+  }
+}

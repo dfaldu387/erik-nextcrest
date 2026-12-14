@@ -1,0 +1,21 @@
+{
+  "mcpServers": {
+    "supabase-command-center": {
+      "command": "npx",
+      "args": [
+        "-y",
+        "@supabase/mcp-server-supabase@0.21.0",
+        "--project-ref=czodottvhqxlzwsmovmi",
+        "--read-only",
+        "--features=database,docs"
+      ],
+      "env": {
+        "SUPABASE_ACCESS_TOKEN": "${SUPABASE_ACCESS_TOKEN}"
+      }
+    },
+    "owned-parcels": {
+      "command": "node",
+      "args": ["tools/owned-parcels-mcp/server.mjs"]
+    }
+  }
+}
