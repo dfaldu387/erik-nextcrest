@@ -21,6 +21,9 @@ const SUPABASE_URL = Deno.env.get('SUPABASE_URL') ?? '';
 const ANON_KEY = Deno.env.get('SUPABASE_ANON_KEY') ?? '';
 const SERVICE_KEY = Deno.env.get('SUPABASE_SERVICE_ROLE_KEY') ?? '';
 const SIGNING_SECRET = Deno.env.get('MCP_SIGNING_SECRET') ?? '';
+// Pre-shared API key for claude.ai custom integrations (Bearer token auth).
+// Set via: npx supabase secrets set MCP_API_KEY=<random48chars>
+const MCP_API_KEY = Deno.env.get('MCP_API_KEY') ?? '';
 // Public address that Claude connects to. Defaults to the Supabase function URL. Set PUBLIC_BASE_URL (for example
 // https://nextcrest.dev-build.in) when the web host forwards /mcp, /oauth/* and /.well-known/oauth-* to this function.
 const BASE = (Deno.env.get('PUBLIC_BASE_URL') || `${SUPABASE_URL}/functions/v1/owned-parcels-mcp`).replace(/\/+$/, '');
@@ -74,8 +77,14 @@ async function sha256b64u(text: string): Promise<string> {
 
 // ---------- helpers ----------
 
+const CORS_HEADERS: Record<string, string> = {
+  'Access-Control-Allow-Origin': '*',
+  'Access-Control-Allow-Methods': 'GET, POST, OPTIONS',
+  'Access-Control-Allow-Headers': 'Authorization, Content-Type',
+};
+
 const json = (status: number, body: unknown, extra: Record<string, string> = {}) =>
-  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...extra } });
+  new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...CORS_HEADERS, ...extra } });
 
 const html = (status: number, body: string) =>
   new Response(body, { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
@@ -316,10 +325,13 @@ async function handleRpc(msg: any): Promise<Record<string, unknown> | null> {
 
 async function mcp(req: Request): Promise<Response> {
   const bearer = req.headers.get('authorization')?.match(/^Bearer (.+)$/i)?.[1] ?? '';
-  const session = bearer ? await verify(bearer, 'access') : null;
-  if (!session || session.scope !== SCOPE) {
+  // Accept either an OAuth access token OR the pre-shared MCP_API_KEY.
+  const apiKeyOk = MCP_API_KEY.length >= 32 && bearer === MCP_API_KEY;
+  const session = bearer && !apiKeyOk ? await verify(bearer, 'access') : null;
+  const authed = apiKeyOk || (session?.scope === SCOPE);
+  if (!authed) {
     return json(401, { error: 'unauthorized' }, {
-      'WWW-Authenticate': `Bearer resource_metadata="${BASE}/.well-known/oauth-protected-resource"`,
+      'WWW-Authenticate': `Bearer resource_metadata="${BASE}/mcp/.well-known/oauth-protected-resource"`,
     });
   }
   if (req.method !== 'POST') return json(405, { error: 'method_not_allowed' }, { Allow: 'POST' });
@@ -338,28 +350,46 @@ async function mcp(req: Request): Promise<Response> {
 
 // ---------- routing ----------
 
+const protectedResourceBody = () => ({
+  resource: `${BASE}/mcp`,
+  authorization_servers: [BASE],
+  scopes_supported: [SCOPE],
+  bearer_methods_supported: ['header'],
+});
+
+const authServerBody = () => ({
+  issuer: BASE,
+  authorization_endpoint: `${BASE}/authorize`,
+  token_endpoint: `${BASE}/token`,
+  registration_endpoint: `${BASE}/register`,
+  response_types_supported: ['code'],
+  grant_types_supported: ['authorization_code'],
+  code_challenge_methods_supported: ['S256'],
+  token_endpoint_auth_methods_supported: ['none'],
+  scopes_supported: [SCOPE],
+});
+
 Deno.serve(async (req) => {
   if (!SUPABASE_URL || !ANON_KEY || !SERVICE_KEY || SIGNING_SECRET.length < 32) {
     return json(500, { error: 'server_not_configured' });
   }
+
+  // CORS preflight
+  if (req.method === 'OPTIONS') {
+    return new Response(null, { status: 204, headers: CORS_HEADERS });
+  }
+
   const url = new URL(req.url);
-  const path = url.pathname.startsWith(FN_PREFIX) ? url.pathname.slice(FN_PREFIX.length) || '/' : url.pathname;
+  // Strip the Supabase function prefix AND an optional /mcp segment so that
+  // clients that resolve well-known paths relative to the /mcp URL still work.
+  let path = url.pathname.startsWith(FN_PREFIX) ? url.pathname.slice(FN_PREFIX.length) || '/' : url.pathname;
+  if (path.startsWith('/mcp/')) path = path.slice(4); // /mcp/.well-known/... → /.well-known/...
 
   if (path === '/.well-known/oauth-protected-resource' || path === '/.well-known/oauth-protected-resource/mcp') {
-    return json(200, { resource: `${BASE}/mcp`, authorization_servers: [BASE], scopes_supported: [SCOPE], bearer_methods_supported: ['header'] });
+    return json(200, protectedResourceBody());
   }
   if (path === '/.well-known/oauth-authorization-server') {
-    return json(200, {
-      issuer: BASE,
-      authorization_endpoint: `${BASE}/authorize`,
-      token_endpoint: `${BASE}/token`,
-      registration_endpoint: `${BASE}/register`,
-      response_types_supported: ['code'],
-      grant_types_supported: ['authorization_code'],
-      code_challenge_methods_supported: ['S256'],
-      token_endpoint_auth_methods_supported: ['none'],
-      scopes_supported: [SCOPE],
-    });
+    return json(200, authServerBody());
   }
   // Root paths (/authorize, /token, /register) are the ones advertised in the metadata; the /oauth/* paths still work.
   if ((path === '/register' || path === '/oauth/register') && req.method === 'POST') return registerClient(req);
