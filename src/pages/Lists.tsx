@@ -1,4 +1,4 @@
-import { Download, Trash2 } from 'lucide-react';
+import { Download, Loader2, Trash2 } from 'lucide-react';
 import { useMemo, useState } from 'react';
 import type { ReactNode } from 'react';
 import { PageHeader } from '@/components/ui/PageHeader';
@@ -90,16 +90,21 @@ export function Lists() {
   const exportCsv = async () => {
     setCheckingOptOuts(true);
     setExportNote(null);
-    const fresh = await freshExportPlan(matches);
-    setCheckingOptOuts(false);
-    if (!fresh.ok) {
-      setExportNote(fresh.message);
-      return;
+    try {
+      const fresh = await freshExportPlan(matches, suppressed.data);
+      if (!fresh.ok) {
+        setExportNote(fresh.message);
+        return;
+      }
+      const stamp = new Date().toISOString().slice(0, 10);
+      const scope = filters.county || filters.state || 'All';
+      downloadCsv(`SmarterContact_${scope}_${stamp}.csv`, toCsv(SMARTERCONTACT_HEADERS, fresh.plan.included.map((r) => toSmarterContactRow(r))));
+      setExportNote(`Opt-out list checked at ${new Date(fresh.checkedAt).toLocaleTimeString()}. ${fresh.plan.included.length.toLocaleString('en-US')} records exported.`);
+    } catch (err) {
+      setExportNote(err instanceof Error ? err.message : 'The export could not be prepared. Try again.');
+    } finally {
+      setCheckingOptOuts(false);
     }
-    const stamp = new Date().toISOString().slice(0, 10);
-    const scope = filters.county || filters.state || 'All';
-    downloadCsv(`SmarterContact_${scope}_${stamp}.csv`, toCsv(SMARTERCONTACT_HEADERS, fresh.plan.included.map((r) => toSmarterContactRow(r))));
-    setExportNote(`Opt-out list checked at ${new Date(fresh.checkedAt).toLocaleTimeString()}. ${fresh.plan.included.length.toLocaleString('en-US')} records exported.`);
   };
 
   if (countyReady && isPending) {
@@ -222,8 +227,13 @@ export function Lists() {
               {exportNote}
             </p>
           )}
-          <button type="button" className="btn-primary w-full" onClick={exportCsv} disabled={partial || checkingOptOuts || suppressed.isPending || suppressed.isError || plan.included.length === 0}>
-            <Download size={16} aria-hidden="true" /> {partial ? 'Loading records…' : `Export ${formatCount(plan.included.length)} records`}
+          <button type="button" className="btn-primary w-full" onClick={exportCsv} disabled={partial || checkingOptOuts || plan.included.length === 0} aria-busy={checkingOptOuts || suppressed.isPending}>
+            {checkingOptOuts || suppressed.isPending ? (
+              <Loader2 size={16} className="animate-spin" aria-hidden="true" />
+            ) : (
+              <Download size={16} aria-hidden="true" />
+            )}{' '}
+            {partial ? 'Loading records…' : checkingOptOuts ? 'Checking opt-outs…' : `Export ${formatCount(plan.included.length)} records`}
           </button>
         </section>
       </div>

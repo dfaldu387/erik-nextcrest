@@ -27,6 +27,7 @@ import type { InboxFilters } from '@/lib/inboxFilters';
 import { isTransientError, runQueue, withRetry } from '@/lib/insertQueue';
 import { ratePerSecond } from '@/lib/importTiming';
 import { IMPORT_STAGES } from '@/lib/importStages';
+import { fetchAllPages } from '@/lib/pagedRows';
 
 // Single data boundary for the UI. Screens call these functions and never query the database directly.
 // Reads go through the browser client, so row-level security applies: a visitor who is not signed in
@@ -999,36 +1000,48 @@ export async function exportInbox(query: Omit<InboxQuery, 'page' | 'pageSize'>, 
 export async function getSuppressedPhones(): Promise<Set<string>> {
   const phones = new Set<string>();
   if (!supabase) return phones;
-  const pageSize = 1000;
-
-  for (let from = 0; ; from += pageSize) {
-    const { data, error } = await supabase
-      .from('smartercontact_conversations')
-      .select('contact_id,phone')
-      .contains('folders', ['opted_out'])
-      .order('contact_id', { ascending: true })
-      .range(from, from + pageSize - 1);
-    if (error) throw new Error(`Opted-out contacts could not be loaded: ${error.message}`);
-    for (const row of data ?? []) if (row.phone) phones.add(normalizePhone(row.phone as string));
-    if ((data ?? []).length < pageSize) break;
-  }
-
-  for (let from = 0; ; from += pageSize) {
-    const { data, error } = await supabase
-      .from('phone_suppressions')
-      .select('id,phone_numbers(phone_number)')
-      .in('suppression_type', ['opt_out', 'wrong_number', 'dnc'])
-      .order('id', { ascending: true })
-      .range(from, from + pageSize - 1);
-    if (error) throw new Error(`The suppression list could not be loaded: ${error.message}`);
-    for (const row of (data ?? []) as unknown as { phone_numbers: { phone_number: string } | null }[]) {
-      const number = row.phone_numbers?.phone_number;
-      if (number) phones.add(normalizePhone(number));
-    }
-    if ((data ?? []).length < pageSize) break;
-  }
-
+  // The two tables are independent, so read them at the same time.
+  const [folderPhones, suppressionPhones] = await Promise.all([readOptedOutFolderPhones(), readSuppressionListPhones()]);
+  for (const p of folderPhones) phones.add(p);
+  for (const p of suppressionPhones) phones.add(p);
   phones.delete('');
+  return phones;
+}
+
+async function readOptedOutFolderPhones(): Promise<Set<string>> {
+  const client = supabase!;
+  const rows = await fetchAllPages<{ contact_id: string; phone: string | null }>(
+    ([from, to], withCount) =>
+      client
+        .from('smartercontact_conversations')
+        .select('contact_id,phone', { count: withCount ? 'exact' : undefined })
+        .contains('folders', ['opted_out'])
+        .order('contact_id', { ascending: true })
+        .range(from, to),
+    'Opted-out contacts could not be loaded',
+  );
+  const phones = new Set<string>();
+  for (const row of rows) if (row.phone) phones.add(normalizePhone(row.phone));
+  return phones;
+}
+
+async function readSuppressionListPhones(): Promise<Set<string>> {
+  const client = supabase!;
+  const rows = await fetchAllPages<{ phone_numbers: { phone_number: string } | null }>(
+    ([from, to], withCount) =>
+      client
+        .from('phone_suppressions')
+        .select('id,phone_numbers(phone_number)', { count: withCount ? 'exact' : undefined })
+        .in('suppression_type', ['opt_out', 'wrong_number', 'dnc'])
+        .order('id', { ascending: true })
+        .range(from, to),
+    'The suppression list could not be loaded',
+  );
+  const phones = new Set<string>();
+  for (const row of rows) {
+    const number = row.phone_numbers?.phone_number;
+    if (number) phones.add(normalizePhone(number));
+  }
   return phones;
 }
 

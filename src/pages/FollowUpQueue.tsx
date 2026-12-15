@@ -372,7 +372,7 @@ export function FollowUpQueue() {
   const exportQueue = async () => {
     setCheckingOptOuts(true);
     setExportNote(null);
-    const fresh = await freshExportPlan(queue);
+    const fresh = await freshExportPlan(queue, suppressed.data);
     setCheckingOptOuts(false);
     if (!fresh.ok) {
       setExportNote(fresh.message);
