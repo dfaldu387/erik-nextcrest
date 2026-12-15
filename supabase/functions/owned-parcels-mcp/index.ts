@@ -2,7 +2,9 @@
 // Same shape as the Top Agent Tracker connector: a read-only MCP server, an OAuth approval page where the
 // super admin signs in, and tokens that only allow read-only tools.
 //
-// Tool: check_owned_parcels(state, county, apns) -> which APNs we already own. Returns keys only, no owner data.
+// Tools (read-only):
+//   check_owned_parcels(state, county, apns)  -> which APNs we own, with the stored APN, owner name, mailing address and LP id.
+//   list_owned_parcels(state, county, page_size<=500, page_token) -> every owned parcel in a county, one page at a time.
 //
 // Endpoints (base = <SUPABASE_URL>/functions/v1/owned-parcels-mcp):
 //   /.well-known/oauth-protected-resource      resource metadata
@@ -82,10 +84,6 @@ const html = (status: number, body: string) =>
 
 const esc = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
-
-function apnKey(raw: string): string {
-  return String(raw ?? '').replace(/[\s\-._/]/g, '').toUpperCase();
-}
 
 function validRedirect(uri: string): boolean {
   try {
@@ -223,11 +221,15 @@ async function token(req: Request): Promise<Response> {
 
 // ---------- MCP ----------
 
+const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
+
 const TOOL = {
   name: 'check_owned_parcels',
   description:
     'Read-only. For one County (State + County) and a list of APNs, reports which parcels NextCrest already owns. ' +
-    'Matches on normalized APN (spaces, dashes, dots, underscores and slashes are ignored). Returns keys only, no owner data.',
+    'Matches on normalized APN (spaces, dashes, dots, underscores and slashes are ignored). For each APN it returns the ' +
+    'APN exactly as stored (apn_stored), the owner name, the mailing address and the Land Portal property id when stored.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -238,7 +240,27 @@ const TOOL = {
     required: ['state', 'county', 'apns'],
     additionalProperties: false,
   },
-  annotations: { readOnlyHint: true, destructiveHint: false, openWorldHint: false },
+  annotations: READ_ONLY,
+};
+
+const LIST_TOOL = {
+  name: 'list_owned_parcels',
+  description:
+    'Read-only. Lists every parcel NextCrest owns in one County (State + County), one page at a time. Each parcel has the APN ' +
+    'as stored, the normalized APN, the owner name, the mailing address, acres and the Land Portal property id when stored. ' +
+    'When next_page_token is not null, pass it back as page_token to get the next page.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      state: { type: 'string', description: 'State name or code, e.g. "North Carolina" or "NC"' },
+      county: { type: 'string', description: 'County name, e.g. "Durham"' },
+      page_size: { type: 'integer', minimum: 1, maximum: 500, default: 500, description: 'Parcels per page (1 to 500)' },
+      page_token: { type: 'string', description: 'next_page_token from the previous page; omit for the first page' },
+    },
+    required: ['state', 'county'],
+    additionalProperties: false,
+  },
+  annotations: READ_ONLY,
 };
 
 async function checkOwnedParcels(args: any) {
@@ -250,26 +272,81 @@ async function checkOwnedParcels(args: any) {
   if (!Array.isArray(apns) || apns.length === 0 || apns.length > MAX_APNS || !apns.every((a) => typeof a === 'string')) {
     throw new Error(`apns must be 1 to ${MAX_APNS} strings`);
   }
+  // The matching rules live in the database (owned_parcels_lookup, migration 122). This only passes the APNs through.
   const list = apns as string[];
-  const keys = [...new Set(list.map(apnKey).filter(Boolean))];
-  const params = new URLSearchParams({
-    select: 'id,apn_normalized',
-    state: `ilike.${state}`,
-    county: `ilike.${county}`,
-    apn_normalized: `in.(${keys.map((k) => `"${k.replace(/"/g, '')}"`).join(',')})`,
-  });
-  const r = await fetch(`${SUPABASE_URL}/rest/v1/properties?${params}`, {
-    headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}` },
-  });
-  if (!r.ok) throw new Error(`lookup failed (HTTP ${r.status})`);
-  const rows: { id: string; apn_normalized: string }[] = await r.json();
-  const owned = new Map(rows.map((row) => [row.apn_normalized, row.id]));
-  const results = list.map((apn) => {
-    const k = apnKey(apn);
-    return { apn, owned: owned.has(k), property_id: owned.get(k) ?? null };
-  });
+  const rows = await rpc<LookupRow>('owned_parcels_lookup', { p_state: state, p_county: county, p_apns: list });
+  const results = rows.map((row) => ({
+    apn: row.apn_input,
+    owned: row.owned,
+    property_id: row.property_id,
+    apn_stored: row.apn_stored,
+    owner_full_name: row.owner_full_name,
+    mailing_address: row.mailing_address,
+    lp_property_id: row.lp_property_id,
+  }));
   return { state, county, checked: list.length, owned_count: results.filter((x) => x.owned).length, results };
 }
+
+type LookupRow = {
+  apn_input: string;
+  owned: boolean;
+  property_id: string | null;
+  apn_stored: string | null;
+  owner_full_name: string | null;
+  mailing_address: string | null;
+  lp_property_id: string | null;
+};
+
+// Calls a database function with the service key. Throws with the database message when it fails.
+async function rpc<T>(name: string, body: Record<string, unknown>): Promise<T[]> {
+  const r = await fetch(`${SUPABASE_URL}/rest/v1/rpc/${name}`, {
+    method: 'POST',
+    headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  });
+  if (!r.ok) {
+    const detail = await r.text().catch(() => '');
+    throw new Error(`${name} failed (HTTP ${r.status}) ${detail.slice(0, 200)}`);
+  }
+  return ((await r.json()) ?? []) as T[];
+}
+
+// One page of every owned parcel in a county, ordered by id. next_page_token is the last id when the page is full.
+async function listOwnedParcels(args: any) {
+  const state = String(args?.state ?? '');
+  const county = String(args?.county ?? '');
+  if (!NAME_RE.test(state)) throw new Error('state must be a state name or code, letters only');
+  if (!NAME_RE.test(county)) throw new Error('county must be a county name, letters only');
+  const pageSize = args?.page_size === undefined || args?.page_size === null ? 500 : Number(args.page_size);
+  if (!Number.isInteger(pageSize) || pageSize < 1 || pageSize > 500) throw new Error('page_size must be a whole number from 1 to 500');
+  const token = args?.page_token === undefined || args?.page_token === null || args?.page_token === '' ? null : String(args.page_token);
+  if (token !== null && !UUID_RE.test(token)) throw new Error('page_token is not valid; use next_page_token from the previous page');
+
+  // Paging and the county rule come from owned_parcels_after (migration 102).
+  const rows = await rpc<ParcelRow>('owned_parcels_after', { p_state: state, p_county: county, p_after: token, p_limit: pageSize });
+  const parcels = rows.map((row) => ({
+    apn_stored: row.apn_raw,
+    apn_normalized: row.apn_normalized,
+    property_id: row.id,
+    owner_full_name: row.owner_name,
+    mailing_address: row.mailing_address,
+    acres: row.acreage,
+    lp_property_id: row.original_source_id,
+  }));
+  const next = rows.length === pageSize ? rows[rows.length - 1].id : null;
+  return { state, county, page_size: pageSize, count: parcels.length, next_page_token: next, parcels };
+}
+
+type ParcelRow = {
+  id: string;
+  apn_raw: string | null;
+  apn_normalized: string | null;
+  owner_name: string | null;
+  mailing_address: string | null;
+  acreage: number | string | null;
+  original_source_id: string | null;
+};
+
 
 function rpcError(id: unknown, code: number, message: string) {
   return { jsonrpc: '2.0', id: id ?? null, error: { code, message } };
@@ -290,20 +367,22 @@ async function handleRpc(msg: any): Promise<Record<string, unknown> | null> {
             capabilities: { tools: {} },
             serverInfo: { name: 'nextcrest-owned-parcels', version: '1.0.0' },
             instructions:
-              'Read-only access to NextCrest owned parcels. Use check_owned_parcels with State, County and APNs before exporting from Land Portal.',
+              'Read-only access to NextCrest owned parcels. Use check_owned_parcels with State, County and APNs before exporting from Land Portal. Use list_owned_parcels to page through every owned parcel in a county.',
           },
         };
       case 'ping':
         return { jsonrpc: '2.0', id, result: {} };
       case 'tools/list':
-        return { jsonrpc: '2.0', id, result: { tools: [TOOL] } };
+        return { jsonrpc: '2.0', id, result: { tools: [TOOL, LIST_TOOL] } };
       case 'tools/call': {
-        if (msg.params?.name !== TOOL.name) return rpcError(id, -32602, 'Unknown tool');
+        const name = msg.params?.name;
+        const handler = name === TOOL.name ? checkOwnedParcels : name === LIST_TOOL.name ? listOwnedParcels : null;
+        if (!handler) return rpcError(id, -32602, 'Unknown tool');
         try {
-          const data = await checkOwnedParcels(msg.params.arguments);
+          const data = await handler(msg.params.arguments);
           return { jsonrpc: '2.0', id, result: { content: [{ type: 'text', text: JSON.stringify(data, null, 2) }] } };
         } catch (err) {
-          return { jsonrpc: '2.0', id, result: { isError: true, content: [{ type: 'text', text: `check_owned_parcels failed: ${(err as Error).message}` }] } };
+          return { jsonrpc: '2.0', id, result: { isError: true, content: [{ type: 'text', text: `${name} failed: ${(err as Error).message}` }] } };
         }
       }
       default:
