@@ -39,7 +39,7 @@ export function Sidebar({ collapsed, mobileOpen, onToggleCollapsed, onNavigate }
             <Hexagon size={18} aria-hidden="true" />
           </div>
           <div className={`min-w-0 ${collapsed ? 'lg:hidden' : ''}`}>
-            <div className="truncate text-[15px] font-bold">NextCrest</div>
+            <div className="truncate text-[15px] font-bold">Nexcrest</div>
             <div className="truncate text-xs text-muted-foreground">Land data management</div>
           </div>
         </div>

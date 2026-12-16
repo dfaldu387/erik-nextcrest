@@ -113,7 +113,7 @@ export function Campaigns() {
           <li><strong>Texts sent</strong>: send records in the campaign history uploaded from SmarterContact (one per contact texted).</li>
           <li><strong>Replies</strong>: texted numbers that answered in the same account on or after the campaign's first send. Opt-outs (STOP) are not counted as replies.</li>
           <li><strong>Reply rate</strong> = replies received ÷ texts sent × 100.</li>
-          <li><strong>Wrong numbers / opt-outs</strong>: texted numbers marked as such in NextCrest or SmarterContact; each number is counted once.</li>
+          <li><strong>Wrong numbers / opt-outs</strong>: texted numbers marked as such in Nexcrest or SmarterContact; each number is counted once.</li>
           <li><strong>Follow-ups</strong>: SmarterContact does not provide follow-ups per campaign, so they are shown as "{UNAVAILABLE}" rather than 0. See <Link className="text-primary hover:underline" to="/followups">Follow-ups</Link> for the follow-up queue.</li>
           <li>A campaign appears here once its history file is uploaded on the Data Import page (SmarterContact history). Its replies update with every inbox sync.</li>
         </ul>

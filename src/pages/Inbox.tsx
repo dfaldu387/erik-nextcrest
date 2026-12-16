@@ -94,7 +94,7 @@ function filterChips(filters: InboxFilters, accounts: AccountList): { key: keyof
   return chips;
 }
 
-// The SmarterContact Messenger inbox, copied into NextCrest by the sync. Replies are sent in SmarterContact.
+// The SmarterContact Messenger inbox, copied into Nexcrest by the sync. Replies are sent in SmarterContact.
 export function Inbox() {
   // The folder can be opened from a link, for example /inbox?folder=awaiting_reply (used by the Follow-ups page).
   const [params] = useSearchParams();

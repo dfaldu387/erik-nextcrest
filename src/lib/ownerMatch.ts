@@ -1,6 +1,6 @@
 // Owner-name standardization and ownership-change detection.
 //
-// Land Portal and NextCrest store the same owner in different shapes: "LAST FIRST MIDDLE", "First Last", co-owners
+// Land Portal and Nexcrest store the same owner in different shapes: "LAST FIRST MIDDLE", "First Last", co-owners
 // listed with commas or "&", trusts, LLCs, doubled names. This module reduces both sides to comparable tokens and
 // returns one verdict per parcel. It has no imports so the claude.ai connector (supabase/functions/owned-parcels-mcp)
 // carries an identical copy: keep the two files in step.
@@ -9,7 +9,7 @@ export type OwnerVerdict =
   | 'same_owner'            // a stored owner matches the Land Portal owner on surname and given name (or the entity)
   | 'owner_changed'         // no stored owner shares a name with the Land Portal owner: treat the old owner as gone
   | 'review'                // shares a surname or a word but not clearly the same person: check county GIS first
-  | 'no_stored_owner'       // NextCrest has no owner name for the parcel
+  | 'no_stored_owner'       // Nexcrest has no owner name for the parcel
   | 'no_land_portal_owner'; // no Land Portal owner was supplied to compare with
 
 // Words that carry no identity. Entity words (LLC, INC, TRUST...) are kept; they decide entity matches.
@@ -37,7 +37,7 @@ export function normalizeOwnerName(name: string | null | undefined): string {
   return nameTokens(name).join(' ');
 }
 
-/** Stored NextCrest owners are comma separated co-owners ("Smith John, Smith Mary"). */
+/** Stored Nexcrest owners are comma separated co-owners ("Smith John, Smith Mary"). */
 export function storedParties(stored: string | null | undefined): string[] {
   return (stored ?? '')
     .split(',')
@@ -97,7 +97,7 @@ export function comparePartyPair(lpOwner: string, storedParty: string): 'same' |
   // The same words in another order (letters or names scrambled) are the same owner.
   if ([...lp].sort().join(' ') === [...st].sort().join(' ')) return 'same';
 
-  // Person. Land Portal says "LAST FIRST ...", so the surname is normally one of the first two words. NextCrest stores
+  // Person. Land Portal says "LAST FIRST ...", so the surname is normally one of the first two words. Nexcrest stores
   // both "Last First" and "First Last", so the surname may sit anywhere on the stored side.
   let surnameIdx = lp.slice(0, 2).findIndex((sc) => st.some((s) => s.length > 1 && wordsMatch(sc, s)));
   const surnameInFront = surnameIdx >= 0;
@@ -125,10 +125,10 @@ export interface OwnerComparison {
   note: string;
 }
 
-/** Decide whether the stored NextCrest owner is still the Land Portal owner. */
+/** Decide whether the stored Nexcrest owner is still the Land Portal owner. */
 export function compareOwners(landPortalOwner: string | null | undefined, storedOwner: string | null | undefined): OwnerComparison {
   if (!nameTokens(storedOwner).length) {
-    return { verdict: 'no_stored_owner', matchedStoredOwner: null, note: 'NextCrest has no owner name for this parcel.' };
+    return { verdict: 'no_stored_owner', matchedStoredOwner: null, note: 'Nexcrest has no owner name for this parcel.' };
   }
   if (!nameTokens(landPortalOwner).length) {
     return { verdict: 'no_land_portal_owner', matchedStoredOwner: null, note: 'No Land Portal owner was supplied.' };

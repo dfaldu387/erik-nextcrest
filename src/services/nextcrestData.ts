@@ -219,7 +219,7 @@ export async function loadFollowUpRules(): Promise<FollowUpRules> {
 
 /** Saves new follow-up rules. Only an admin's change is saved (the database checks the role); anyone else gets a message. */
 export async function saveFollowUpRules(rules: FollowUpRules): Promise<{ ok: true } | { ok: false; message: string }> {
-  if (!supabase) return { ok: false, message: 'NextCrest is not connected to its database.' };
+  if (!supabase) return { ok: false, message: 'Nexcrest is not connected to its database.' };
   const { data, error } = await supabase
     .from('sc_follow_up_rules')
     .update({ quiet_days: rules.quietDays, max_contacts: rules.maxContacts, rehit_days: rules.rehitDays, updated_at: new Date().toISOString() })
@@ -240,11 +240,11 @@ export async function getRecords(): Promise<DataResult<LandRecord[]>> {
 }
 
 /**
- * Sets the labels of one conversation in NextCrest only (set_conversation_labels_local, migration 057).
+ * Sets the labels of one conversation in Nexcrest only (set_conversation_labels_local, migration 057).
  * SmarterContact is not changed. The sync keeps these labels instead of SmarterContact's.
  */
 export async function setConversationLabelsLocal(contactId: string, labels: string[]): Promise<string[]> {
-  if (!supabase) throw new Error('NextCrest is not connected to its database.');
+  if (!supabase) throw new Error('Nexcrest is not connected to its database.');
   const { data, error } = await supabase.rpc('set_conversation_labels_local', { p_contact_id: contactId, p_labels: labels });
   if (error) throw new Error(`Labels were not saved: ${error.message}`);
   return (data ?? []) as string[];
@@ -344,7 +344,7 @@ export async function exportProperties(
   cap = 100000,
   onProgress?: (loaded: number) => void,
 ): Promise<ExportedProperty[]> {
-  if (!supabase) throw new Error('NextCrest is not connected to its database.');
+  if (!supabase) throw new Error('Nexcrest is not connected to its database.');
   const client = supabase;
   const rows: ExportedProperty[] = [];
   let after: string | null = null;
@@ -745,7 +745,7 @@ export function replyRate(replies: number, sent: number): number | null {
 }
 
 export async function getCampaignPerformance(accountId: string | null, since: string | null): Promise<CampaignPerformance[]> {
-  if (!supabase) throw new Error('NextCrest is not connected to its database.');
+  if (!supabase) throw new Error('Nexcrest is not connected to its database.');
   const client = supabase;
   const { data, error } = await withRetry(() => client.rpc('campaign_performance', { p_account_id: accountId, p_since: since }), 2, 1000);
   if (error) {
@@ -813,7 +813,7 @@ export interface RefreshRecord {
 const MIGRATION_088_MISSING = 'This page needs a database update (migration 088) that has not been applied yet.';
 
 export async function getRefreshSummary(days?: number): Promise<RefreshSummary> {
-  if (!supabase) throw new Error('NextCrest is not connected to its database.');
+  if (!supabase) throw new Error('Nexcrest is not connected to its database.');
   const { data, error } = await supabase.rpc('refresh_summary', { p_days: days ?? null });
   if (error) throw new Error(error.code === 'PGRST202' ? MIGRATION_088_MISSING : `Could not count records to refresh: ${error.message}`);
   const s = data as Record<string, number>;
@@ -863,7 +863,7 @@ export interface RefreshQuery {
 
 /** One page of records that need a refresh, after the record id `after` (keyset paging). */
 export async function getRefreshCandidates(query: RefreshQuery, after: string | null, limit = 100): Promise<RefreshRecord[]> {
-  if (!supabase) throw new Error('NextCrest is not connected to its database.');
+  if (!supabase) throw new Error('Nexcrest is not connected to its database.');
   const client = supabase;
   const { data, error } = await withRetry(
     () =>
@@ -941,7 +941,7 @@ export async function getPropertyPhones(propertyId: string): Promise<PropertyPho
 
 /** Marks a phone number as a wrong number. With a property, the property is flagged when it has no usable number left. */
 export async function markPhoneWrongNumber(phone: string, propertyId?: string): Promise<{ usableNumbersLeft: number | null }> {
-  if (!supabase) throw new Error('NextCrest is not connected to its database.');
+  if (!supabase) throw new Error('Nexcrest is not connected to its database.');
   const { data, error } = await supabase.rpc('mark_phone_wrong_number', { p_phone: phone, p_property_id: propertyId ?? null });
   if (error) throw new Error(error.code === 'PGRST202' ? MIGRATION_088_MISSING : error.message);
   const result = data as { usable_numbers_left: number | null };
@@ -950,7 +950,7 @@ export async function markPhoneWrongNumber(phone: string, propertyId?: string): 
 
 /** Saves the refresh period (days). Only an admin's change is saved. */
 export async function saveRefreshDays(days: number): Promise<{ ok: true } | { ok: false; message: string }> {
-  if (!supabase) return { ok: false, message: 'NextCrest is not connected to its database.' };
+  if (!supabase) return { ok: false, message: 'Nexcrest is not connected to its database.' };
   if (!Number.isInteger(days) || days < 7 || days > 730) return { ok: false, message: 'Use a whole number of days between 7 and 730.' };
   const { data, error } = await supabase.from('sc_follow_up_rules').update({ refresh_days: days, updated_at: new Date().toISOString() }).eq('id', 1).select('id');
   if (error) return { ok: false, message: error.code === 'PGRST204' ? MIGRATION_088_MISSING : `The period could not be saved: ${error.message}` };
@@ -2217,7 +2217,7 @@ export async function getPropertyFacts(id: string): Promise<PropertyFacts | null
   };
 }
 
-// The NextCrest-only contact fields of one conversation (migration 043), as saved values keyed by field key.
+// The Nexcrest-only contact fields of one conversation (migration 043), as saved values keyed by field key.
 export async function getConversationFields(contactId: string): Promise<Record<string, string>> {
   if (!supabase) return {};
   const { data, error } = await supabase.from('conversation_fields').select('data').eq('contact_id', contactId).maybeSingle();
@@ -2225,7 +2225,7 @@ export async function getConversationFields(contactId: string): Promise<Record<s
   return (data?.data ?? {}) as Record<string, string>;
 }
 
-// Saves changed NextCrest-only fields, keeping the other saved values.
+// Saves changed Nexcrest-only fields, keeping the other saved values.
 export async function saveConversationFields(contactId: string, changed: Record<string, string>): Promise<void> {
   if (!supabase) throw new Error('The database is not connected, so the fields cannot be saved.');
   const current = await getConversationFields(contactId);
@@ -2387,7 +2387,7 @@ export async function getPropertyChanges(propertyId: string): Promise<PropertyCh
   }));
 }
 
-// Adds a phone number to NextCrest's Do Not Call list. Exports leave it out. This does not change SmarterContact's own list,
+// Adds a phone number to Nexcrest's Do Not Call list. Exports leave it out. This does not change SmarterContact's own list,
 // which its API does not allow.
 export async function addPhoneToDoNotCall(phone: string): Promise<void> {
   if (!supabase) throw new Error('The database is not connected, so the number cannot be added.');

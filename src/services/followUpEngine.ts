@@ -25,7 +25,7 @@ type Result = { ok: true } | { ok: false; message: string };
  */
 export const RECENT_TOUCH_DAYS = 8;
 
-const NOT_CONNECTED = 'NextCrest is not connected to its database.';
+const NOT_CONNECTED = 'Nexcrest is not connected to its database.';
 
 function addDays(days: number): string {
   const d = new Date();

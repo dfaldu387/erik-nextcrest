@@ -14,7 +14,7 @@ describe('normalizeOwnerName', () => {
 });
 
 describe('storedParties', () => {
-  it('splits NextCrest co-owner lists', () => {
+  it('splits Nexcrest co-owner lists', () => {
     expect(storedParties('Thomas Natanza, Thomas Natanza Josiah')).toEqual(['Thomas Natanza', 'Thomas Natanza Josiah']);
     expect(storedParties('Single Owner')).toEqual(['Single Owner']);
     expect(storedParties(null)).toEqual([]);

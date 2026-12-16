@@ -1,6 +1,6 @@
 // The contact form: which fields exist, where each one is kept, and how the values combine.
 // Fields with source 'smartercontact' save to SmarterContact (its API exposes them). Fields with source 'nextcrest'
-// are kept in NextCrest, because SmarterContact's API does not expose them. 'readonly' fields only display.
+// are kept in Nexcrest, because SmarterContact's API does not expose them. 'readonly' fields only display.
 
 import type { PropertyFacts } from '@/services/nextcrestData';
 
@@ -76,7 +76,7 @@ export const CONTACT_FIELDS: FieldDef[] = [
   nc('followUpOn', 'Follow up on', { type: 'date' }),
 ];
 
-/** The current value of each field: SmarterContact's value, the saved NextCrest value, or the property's value when nothing is saved. */
+/** The current value of each field: SmarterContact's value, the saved Nexcrest value, or the property's value when nothing is saved. */
 export function currentValues(scValues: Record<string, string>, saved: Record<string, string>, property: PropertyFacts | null): Record<string, string> {
   const out: Record<string, string> = {};
   for (const field of CONTACT_FIELDS) {
@@ -86,7 +86,7 @@ export function currentValues(scValues: Record<string, string>, saved: Record<st
   return out;
 }
 
-/** Splits changed values into those for SmarterContact (by SmarterContact field name) and those kept in NextCrest. */
+/** Splits changed values into those for SmarterContact (by SmarterContact field name) and those kept in Nexcrest. */
 export function splitChanges(changed: Record<string, string>): { smartercontact: Record<string, string>; nextcrest: Record<string, string> } {
   const smartercontact: Record<string, string> = {};
   const nextcrest: Record<string, string> = {};

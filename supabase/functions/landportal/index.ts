@@ -44,9 +44,9 @@ Deno.serve(async (req) => {
   if (!key) return json(503, { success: false, message: 'Land Portal is not configured' });
 
   const token = (req.headers.get('Authorization') ?? '').replace(/^Bearer\s+/i, '');
-  if (!token) return json(401, { success: false, message: 'Sign in to NextCrest first.' });
+  if (!token) return json(401, { success: false, message: 'Sign in to Nexcrest first.' });
   const { data: user, error: userError } = await db.auth.getUser(token);
-  if (userError || !user.user) return json(401, { success: false, message: 'Sign in to NextCrest first.' });
+  if (userError || !user.user) return json(401, { success: false, message: 'Sign in to Nexcrest first.' });
   const { data: profile } = await db.from('profiles').select('role').eq('id', user.user.id).maybeSingle();
   if (!profile || !ALLOWED_ROLES.includes(profile.role as string)) {
     return json(403, { success: false, message: 'Your role cannot use Land Portal searches.' });

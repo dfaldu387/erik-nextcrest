@@ -12,7 +12,7 @@ export const settingsSchema = z.object({
 export type Settings = z.infer<typeof settingsSchema>;
 
 export const defaultSettings: Settings = {
-  organizationName: 'NextCrest',
+  organizationName: 'Nexcrest',
   timezone: 'America/Chicago',
   defaultState: 'TX',
   contactIntervalDays: 7,

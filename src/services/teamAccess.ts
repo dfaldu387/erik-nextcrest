@@ -1,6 +1,6 @@
 import { supabase } from '@/lib/supabase';
 
-// Team access: who the NextCrest users are, which SmarterContact accounts each one works in (user_sc_accounts,
+// Team access: who the Nexcrest users are, which SmarterContact accounts each one works in (user_sc_accounts,
 // migration 051) and which counties each account is assigned (sc_account_counties, migration 053).
 // Writes need an admin; the database rules enforce that, not this file.
 
@@ -19,7 +19,7 @@ export interface CountyAssignment {
 }
 
 function requireClient() {
-  if (!supabase) throw new Error('NextCrest is not connected to its database.');
+  if (!supabase) throw new Error('Nexcrest is not connected to its database.');
   return supabase;
 }
 

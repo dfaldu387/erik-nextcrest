@@ -152,7 +152,7 @@ Deno.serve(async (req) => {
     const token = (req.headers.get('Authorization') ?? '').replace(/^Bearer\s+/i, '');
     if (!token) return json(401, { error: 'Not signed in.' });
     const { data: user, error: userError } = await db.auth.getUser(token);
-    if (userError || !user.user) return json(401, { error: 'Sign in to NextCrest first.' });
+    if (userError || !user.user) return json(401, { error: 'Sign in to Nexcrest first.' });
     const { data: profile } = await db.from('profiles').select('role').eq('id', user.user.id).maybeSingle();
     if (!profile || !ALLOWED_ROLES.includes(profile.role as string)) return json(403, { error: 'Your role cannot load skip-trace results.' });
     allowed = true;

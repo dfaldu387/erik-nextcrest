@@ -37,7 +37,7 @@ export function SignIn() {
   return (
     <div className="flex min-h-screen items-center justify-center bg-background px-4">
       <div className="card w-full max-w-sm p-6">
-        <h1 className="text-xl font-semibold">Sign in to NextCrest</h1>
+        <h1 className="text-xl font-semibold">Sign in to Nexcrest</h1>
         <p className="mt-1 text-sm text-muted-foreground">Use the account your administrator created for you.</p>
 
         {auth.status === 'unconfigured' ? (

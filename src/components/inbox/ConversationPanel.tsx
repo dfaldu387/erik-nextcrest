@@ -24,7 +24,7 @@ function formatPhone(digits: string): string {
   return `(${digits.slice(0, 3)}) ${digits.slice(3, 6)}-${digits.slice(6)}`;
 }
 
-// The "..." menu on the conversation header. Only actions the SmarterContact API supports, or that NextCrest can do itself,
+// The "..." menu on the conversation header. Only actions the SmarterContact API supports, or that Nexcrest can do itself,
 // are enabled. The rest are shown disabled, with the reason, so nothing looks like it works when it doesn't.
 function ContactMenu({ phone }: { phone: string }) {
   const [open, setOpen] = useState(false);
@@ -149,7 +149,7 @@ function PropertyFactsSection({ propertyId }: { propertyId: string }) {
   );
 }
 
-// Notes on this conversation, kept in NextCrest (migration 041). Newest first.
+// Notes on this conversation, kept in Nexcrest (migration 041). Newest first.
 function NotesPanel({ contactId }: { contactId: string }) {
   const queryClient = useQueryClient();
   const notes = useConversationNotesQuery(contactId);

@@ -489,7 +489,7 @@ export async function getExportStatus(taskId: string) {
 }
 
 // ---------------------------------------------------------------------------
-// Mapping into NextCrest property fields
+// Mapping into Nexcrest property fields
 // ---------------------------------------------------------------------------
 
 // Fields from a Land Portal property (legacy names) that map onto the app's Property record.

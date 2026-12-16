@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import { currentValues, splitChanges } from './contactFields';
 
 describe('splitChanges', () => {
-  it('sends SmarterContact fields by their SmarterContact name and keeps the rest in NextCrest', () => {
+  it('sends SmarterContact fields by their SmarterContact name and keeps the rest in Nexcrest', () => {
     const result = splitChanges({ apn: '1007', bed: '3', email: 'a@b.co', followUpOn: '2026-12-01' });
     expect(result.smartercontact).toEqual({ APN: '1007', Email: 'a@b.co' });
     expect(result.nextcrest).toEqual({ bed: '3', followUpOn: '2026-12-01' });

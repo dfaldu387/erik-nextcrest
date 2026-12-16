@@ -51,7 +51,7 @@ function databaseStatus(data: DatabaseStatus | undefined, pending: boolean): Sta
     case 'connected':
       return { label: 'Connected', tone: 'good', detail: 'The database answers. Screens will show its data once they are wired to it.' };
     case 'tables-missing':
-      return { label: 'Connected, tables missing', tone: 'warn', detail: 'The database answers, but the NextCrest tables were not found. Run the migrations.' };
+      return { label: 'Connected, tables missing', tone: 'warn', detail: 'The database answers, but the Nexcrest tables were not found. Run the migrations.' };
     case 'unreachable':
       return { label: 'Connection error', tone: 'bad', detail: `The database did not respond (${data.reason}).` };
     case 'not-configured':

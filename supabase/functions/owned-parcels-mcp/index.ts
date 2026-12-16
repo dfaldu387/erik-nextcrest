@@ -1,6 +1,6 @@
 import { compareOwners } from './ownerMatch.ts';
 
-// NextCrest owned-parcels connector for claude.ai (remote MCP over HTTP, OAuth 2.1 with PKCE).
+// Nexcrest owned-parcels connector for claude.ai (remote MCP over HTTP, OAuth 2.1 with PKCE).
 // Same shape as the Top Agent Tracker connector: a read-only MCP server, an OAuth approval page where the
 // super admin signs in, and tokens that only allow read-only tools.
 //
@@ -133,8 +133,8 @@ function loginPage(params: Record<string, string>, error?: string): Response {
     `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
 <title>Nexcrest Supabase MCP - connect Claude</title>
 <body style="font-family:system-ui;max-width:360px;margin:60px auto;padding:0 16px">
-<h2>Connect Claude to NextCrest</h2>
-<p>Sign in with your NextCrest admin account. Claude will get read-only access to the owned-parcel check.</p>
+<h2>Connect Claude to Nexcrest</h2>
+<p>Sign in with your Nexcrest admin account. Claude will get read-only access to the owned-parcel check.</p>
 ${error ? `<p style="color:#b00020">${esc(error)}</p>` : ''}
 <form method="POST">${hidden}
 <label>Email<br><input name="email" type="email" required style="width:100%"></label><br><br>
@@ -250,7 +250,7 @@ const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: f
 const TOOL = {
   name: 'check_owned_parcels',
   description:
-    'Read-only. For one County (State + County) and a list of APNs, reports which parcels NextCrest already owns. ' +
+    'Read-only. For one County (State + County) and a list of APNs, reports which parcels Nexcrest already owns. ' +
     'Matches on normalized APN (spaces, dashes, dots, underscores and slashes are ignored). For each APN it returns the ' +
     'APN exactly as stored (apn_stored), the owner name, the full mailing address (street, city, state ZIP) and the Land Portal property id. ' +
     'When land_portal_owners is given (one Land Portal owner per APN, same order), each owned parcel also gets owner_match: ' +
@@ -278,7 +278,7 @@ const TOOL = {
 const LIST_TOOL = {
   name: 'list_owned_parcels',
   description:
-    'Read-only. Lists every parcel NextCrest owns in one County (State + County), one page at a time. Each parcel has the APN ' +
+    'Read-only. Lists every parcel Nexcrest owns in one County (State + County), one page at a time. Each parcel has the APN ' +
     'as stored, the normalized APN, the owner name, the full mailing address (street, city, state ZIP), acres and the Nexcrest internal ID. ' +
     'When next_page_token is not null, pass it back as page_token to get the next page.',
   inputSchema: {
@@ -322,7 +322,7 @@ async function checkOwnedParcels(args: any) {
       lp_property_id: row.lp_property_id,
     };
     if (!Array.isArray(lpOwners)) return base;
-    // Owner comparison only makes sense for parcels NextCrest owns; unowned parcels are new buys, not owner changes.
+    // Owner comparison only makes sense for parcels Nexcrest owns; unowned parcels are new buys, not owner changes.
     if (!row.owned) return { ...base, owner_match: 'not_owned' as const };
     const cmp = compareOwners(lpOwners[i] as string, row.owner_full_name);
     return { ...base, owner_match: cmp.verdict, matched_stored_owner: cmp.matchedStoredOwner, owner_match_note: cmp.note };
@@ -445,7 +445,7 @@ async function handleRpc(msg: any): Promise<Record<string, unknown> | null> {
             capabilities: { tools: {} },
             serverInfo: { name: 'Nexcrest Supabase MCP', version: '1.0.0' },
             instructions:
-              'Read-only access to NextCrest owned parcels. Use check_owned_parcels with State, County and APNs before exporting from Land Portal. Use list_owned_parcels to page through every owned parcel in a county.',
+              'Read-only access to Nexcrest owned parcels. Use check_owned_parcels with State, County and APNs before exporting from Land Portal. Use list_owned_parcels to page through every owned parcel in a county.',
           },
         };
       case 'ping':

@@ -19,7 +19,7 @@ const badge: Record<BadgeState, { label: string; tone: string; hint: string }> =
   'tables-missing': {
     label: 'Connected, tables missing',
     tone: 'border-amber-300 bg-amber-50 text-amber-900 dark:border-amber-800 dark:bg-amber-950 dark:text-amber-200',
-    hint: 'The database answers, but the NextCrest tables were not found. Run the migrations.',
+    hint: 'The database answers, but the Nexcrest tables were not found. Run the migrations.',
   },
   unreachable: {
     label: 'Database unreachable',

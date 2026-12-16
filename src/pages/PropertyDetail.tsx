@@ -556,7 +556,7 @@ function LeadHistoryPanel({ propertyId }: { propertyId: string }) {
                     {r.added.length > 0 && r.removed.length > 0 ? ' · ' : ''}
                     {r.removed.length > 0 && <span className="text-red-700 dark:text-red-300">− {r.removed.join(', ')}</span>}
                     {' · now: '}
-                    {r.labelsAfter.join(', ') || 'no labels'} · {r.source === 'app' ? 'changed in NextCrest' : 'from SmarterContact'}
+                    {r.labelsAfter.join(', ') || 'no labels'} · {r.source === 'app' ? 'changed in Nexcrest' : 'from SmarterContact'}
                   </p>
                 </div>
                 <time className="shrink-0 text-xs text-muted-foreground">{formatDate(r.changedAt)}</time>

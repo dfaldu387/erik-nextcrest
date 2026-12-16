@@ -95,7 +95,7 @@ export function TeamAccess() {
           <p className="text-xs text-muted-foreground">Tick each SmarterContact account a person works in.</p>
         </div>
         {(members.data ?? []).length === 0 ? (
-          <EmptyState title="No team members yet" description="Users appear here once they have signed in to NextCrest." />
+          <EmptyState title="No team members yet" description="Users appear here once they have signed in to Nexcrest." />
         ) : (
           <table className="w-full min-w-[640px] text-left text-sm">
             <caption className="sr-only">Team members and their SmarterContact accounts</caption>
