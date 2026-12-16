@@ -1,0 +1,42 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>NextCrest - connect Claude</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 360px; margin: 60px auto; padding: 0 16px; color: #111; }
+    label { display: block; margin-top: 12px; }
+    input { width: 100%; padding: 6px; box-sizing: border-box; }
+    button { margin-top: 16px; padding: 8px 16px; }
+    .err { color: #b00020; }
+  </style>
+</head>
+<body>
+  <h2>Connect Claude to NextCrest</h2>
+  <p>Sign in with your NextCrest admin account. Claude will get read-only access to the owned-parcel check.</p>
+  <p id="err" class="err" hidden></p>
+  <form id="connect" method="POST" action="/authorize">
+    <label>Email<input name="email" type="email" required autocomplete="username"></label>
+    <label>Password<input name="password" type="password" required autocomplete="current-password"></label>
+    <button type="submit">Approve</button>
+  </form>
+  <script>
+    // The OAuth parameters come from the link Claude opened. They are copied into hidden fields and posted back.
+    const params = new URLSearchParams(location.search);
+    const form = document.getElementById('connect');
+    for (const name of ['client_id', 'redirect_uri', 'code_challenge', 'state']) {
+      const input = document.createElement('input');
+      input.type = 'hidden';
+      input.name = name;
+      input.value = params.get(name) || '';
+      form.prepend(input);
+    }
+    if (params.get('error')) {
+      const err = document.getElementById('err');
+      err.textContent = params.get('error');
+      err.hidden = false;
+    }
+  </script>
+</body>
+</html>

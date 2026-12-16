@@ -1,3 +1,5 @@
+import { compareOwners } from './ownerMatch.ts';
+
 // NextCrest owned-parcels connector for claude.ai (remote MCP over HTTP, OAuth 2.1 with PKCE).
 // Same shape as the Top Agent Tracker connector: a read-only MCP server, an OAuth approval page where the
 // super admin signs in, and tokens that only allow read-only tools.
@@ -250,13 +252,22 @@ const TOOL = {
   description:
     'Read-only. For one County (State + County) and a list of APNs, reports which parcels NextCrest already owns. ' +
     'Matches on normalized APN (spaces, dashes, dots, underscores and slashes are ignored). For each APN it returns the ' +
-    'APN exactly as stored (apn_stored), the owner name, the full mailing address (street, city, state ZIP) and the Nexcrest internal ID.',
+    'APN exactly as stored (apn_stored), the owner name, the full mailing address (street, city, state ZIP) and the Land Portal property id. ' +
+    'When land_portal_owners is given (one Land Portal owner per APN, same order), each owned parcel also gets owner_match: ' +
+    'same_owner (keep), owner_changed (the old owner has sold, so skip the old owner and send the new owner for skip trace), ' +
+    'review (shares a surname or word, check county GIS first) or no_stored_owner / no_land_portal_owner.',
   inputSchema: {
     type: 'object',
     properties: {
       state: { type: 'string', description: 'State name or code, e.g. "North Carolina" or "NC"' },
       county: { type: 'string', description: 'County name, e.g. "Durham"' },
       apns: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: MAX_APNS, description: 'APNs as written in Land Portal' },
+      land_portal_owners: {
+        type: 'array',
+        items: { type: 'string' },
+        maxItems: MAX_APNS,
+        description: 'Optional. The current Land Portal owner name for each APN, in the same order as apns (use "" if unknown).',
+      },
     },
     required: ['state', 'county', 'apns'],
     additionalProperties: false,
@@ -295,16 +306,27 @@ async function checkOwnedParcels(args: any) {
   }
   // The matching rules live in the database (owned_parcels_lookup, migration 122). This only passes the APNs through.
   const list = apns as string[];
+  const lpOwners: unknown = args?.land_portal_owners;
+  if (lpOwners !== undefined && (!Array.isArray(lpOwners) || lpOwners.length !== list.length || !lpOwners.every((o) => typeof o === 'string'))) {
+    throw new Error('land_portal_owners must be one string per APN, in the same order as apns');
+  }
   const rows = await rpc<LookupRow>('owned_parcels_lookup', { p_state: state, p_county: county, p_apns: list });
-  const results = rows.map((row) => ({
-    apn: row.apn_input,
-    owned: row.owned,
-    property_id: row.property_id,
-    apn_stored: row.apn_stored,
-    owner_full_name: row.owner_full_name,
-    mailing_address: row.mailing_address,
-    lp_property_id: row.lp_property_id,
-  }));
+  const results = rows.map((row, i) => {
+    const base = {
+      apn: row.apn_input,
+      owned: row.owned,
+      property_id: row.property_id,
+      apn_stored: row.apn_stored,
+      owner_full_name: row.owner_full_name,
+      mailing_address: row.mailing_address,
+      lp_property_id: row.lp_property_id,
+    };
+    if (!Array.isArray(lpOwners)) return base;
+    // Owner comparison only makes sense for parcels NextCrest owns; unowned parcels are new buys, not owner changes.
+    if (!row.owned) return { ...base, owner_match: 'not_owned' as const };
+    const cmp = compareOwners(lpOwners[i] as string, row.owner_full_name);
+    return { ...base, owner_match: cmp.verdict, matched_stored_owner: cmp.matchedStoredOwner, owner_match_note: cmp.note };
+  });
   return { state, county, checked: list.length, owned_count: results.filter((x) => x.owned).length, results };
 }
 
