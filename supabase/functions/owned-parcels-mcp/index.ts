@@ -322,6 +322,7 @@ async function checkOwnedParcels(args: any) {
       apn_stored: row.apn_stored,
       owner_full_name: row.owner_full_name,
       owner_name_standard: standardOwnerName(row.owner_full_name, col('Owner 1 First Name'), col('Owner 1 Middle Name'), col('Owner 1 Last Name')),
+      last_sale_date: lastSaleDate(f),
       mailing_address: row.mailing_address,
       lp_property_id: row.lp_property_id,
     };
@@ -356,6 +357,15 @@ async function rpc<T>(name: string, body: Record<string, unknown>): Promise<T[]>
     throw new Error(`${name} failed (HTTP ${r.status}) ${detail.slice(0, 200)}`);
   }
   return ((await r.json()) ?? []) as T[];
+}
+
+// The latest sale date Land Portal reports (current sale recording or contract date, else the previous sale), as YYYY-MM-DD.
+// This is Land Portal's own record, so it can show that the owner changed after the parcel was bought.
+function lastSaleDate(fields: Record<string, unknown>): string | null {
+  const dates = ['Current Sale Recording Date', 'Current Sale Contract Date', 'Prev Sale Recording Date', 'Prev Sale Contract Date']
+    .map((k) => (typeof fields[k] === 'string' ? (fields[k] as string).trim().slice(0, 10) : ''))
+    .filter((d) => /^\d{4}-\d{2}-\d{2}$/.test(d));
+  return dates.length ? dates.sort().reverse()[0] : null;
 }
 
 // The Land Portal first, middle and last name columns for some properties (service key, read-only), keyed by property id.
@@ -415,6 +425,7 @@ async function listOwnedParcels(args: any) {
       property_id: row.id,
       owner_full_name,
       owner_name_standard: standardOwnerName(owner_full_name, str(fields['Owner 1 First Name']), str(fields['Owner 1 Middle Name']), str(fields['Owner 1 Last Name'])),
+      last_sale_date: lastSaleDate(fields),
       mailing_address,
       acres: row.acreage,
       lp_property_id: row.landportal_property_id ?? row.internal_id,
