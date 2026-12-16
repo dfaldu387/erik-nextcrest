@@ -103,20 +103,15 @@ export function usablePhoneCount(record: LandRecord, suppressed: ReadonlySet<str
 }
 
 /**
- * The first and last name used in the greeting. Land Portal's own split first name is used when it is one word that
- * appears in the full name. Otherwise the full name is read in Land Portal's order (LAST FIRST MIDDLE), so a bad split
- * (e.g. "H Hampton" for "Boles H Hampton H") cannot put a wrong first name in the text.
+ * The first and last name for the texter, exactly as Land Portal gives them: its First and Middle columns form the
+ * First Name, its Last column the Last Name. Nothing is reordered or rebuilt from the full name. Only when Land Portal's
+ * first-name column is blank does the fallback (the stored owner name) apply.
  */
-function greetingName(splitFirst: string, splitLast: string, fullName: string, fallbackFirst: string, fallbackLast: string): { first: string; last: string } {
-  const words = fullName.trim().split(/\s+/).filter(Boolean);
-  const inFullName = (w: string) => words.some((x) => x.replace(/[^A-Za-z]/g, '').toUpperCase() === w.replace(/[^A-Za-z]/g, '').toUpperCase());
-  if (splitFirst && !/\s/.test(splitFirst) && inFullName(splitFirst)) {
-    return { first: splitFirst, last: splitLast || fallbackLast };
+function greetingName(splitFirst: string, splitMiddle: string, splitLast: string, _fullName: string, fallbackFirst: string, fallbackLast: string): { first: string; last: string } {
+  if (splitFirst) {
+    return { first: [splitFirst, splitMiddle].filter(Boolean).join(' '), last: splitLast || fallbackLast };
   }
-  if (splitFirst && words.length >= 2 && words[1].replace(/[^A-Za-z]/g, '').length > 1) {
-    return { first: words[1], last: words[0] };
-  }
-  return { first: splitFirst || fallbackFirst, last: splitFirst ? splitLast || fallbackLast : fallbackLast };
+  return { first: fallbackFirst, last: fallbackLast };
 }
 
 /**
@@ -127,7 +122,7 @@ export function texterRow(record: LandRecord, fields: Record<string, unknown> | 
   // Land Portal's own first and last name are used first, because splitting the owner name can put them the wrong way round.
   const owner = formatOwnerParts(splitOwner(record.ownerName));
   const fullName = field(fields, FIELD_SOURCES['Owner Full Name']) || text(record.ownerName);
-  const { first, last } = greetingName(field(fields, ['Owner 1 First Name']), field(fields, ['Owner 1 Last Name']), fullName, text(owner.first), text(owner.last));
+  const { first, last } = greetingName(field(fields, ['Owner 1 First Name']), field(fields, ['Owner 1 Middle Name']), field(fields, ['Owner 1 Last Name']), fullName, text(owner.first), text(owner.last));
   // A blank first name (LLCs, trusts, estates) gets the full owner name, so the text does not go out without a name.
   const firstName = first || titleCase(fullName);
   const lastName = first ? last : '';

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compareOwners, displayOwnerName, normalizeOwnerName, storedParties, wordsMatch } from './ownerMatch';
+import { compareOwners, displayOwnerName, normalizeOwnerName, standardOwnerName, storedParties, wordsMatch } from './ownerMatch';
 
 describe('normalizeOwnerName', () => {
   it('upper-cases, strips punctuation and filler words', () => {
@@ -91,6 +91,7 @@ describe('displayOwnerName', () => {
   it('turns Land Portal LAST FIRST MIDDLE into FIRST MIDDLE LAST', () => {
     expect(displayOwnerName('Hamilton Stewart Barbara')).toBe('Stewart Barbara Hamilton');
     expect(displayOwnerName('Brown Robert P, Brown Carrie B')).toBe('Robert P Brown, Carrie B Brown');
+    expect(displayOwnerName('Brunson Echol, Fluchia Brunson')).toBe('Echol Brunson, Fluchia Brunson');
   });
   it('uses the full name, so a cut-short split column does not shorten it', () => {
     expect(displayOwnerName('Potts Middleton Elva Lanice')).toBe('Middleton Elva Lanice Potts');
@@ -99,5 +100,20 @@ describe('displayOwnerName', () => {
     expect(displayOwnerName('MKNS 210 LLC')).toBe('MKNS 210 LLC');
     expect(displayOwnerName('Hatfield')).toBe('Hatfield');
     expect(displayOwnerName('')).toBeNull();
+  });
+});
+
+describe('standardOwnerName', () => {
+  it('uses the Land Portal first, middle and last columns when they agree with the full name', () => {
+    expect(standardOwnerName('Hamilton Stewart Barbara', 'Stewart', 'Barbara', 'Hamilton')).toBe('Stewart Barbara Hamilton');
+  });
+  it('falls back to the full name when a column is cut short', () => {
+    expect(standardOwnerName('Potts Middleton Elva Lanice', 'Middleton', 'Elva Lanic', 'Potts')).toBe('Middleton Elva Lanice Potts');
+  });
+  it('falls back to the full name when there are no columns', () => {
+    expect(standardOwnerName('Brown Robert P', null, null, null)).toBe('Robert P Brown');
+  });
+  it('keeps entities as they are', () => {
+    expect(standardOwnerName('MKNS 210 LLC', null, null, null)).toBe('MKNS 210 LLC');
   });
 });

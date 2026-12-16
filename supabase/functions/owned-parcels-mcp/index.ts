@@ -1,4 +1,4 @@
-import { compareOwners, displayOwnerName } from './ownerMatch.ts';
+import { compareOwners, displayOwnerName, standardOwnerName } from './ownerMatch.ts';
 
 // Nexcrest owned-parcels connector for claude.ai (remote MCP over HTTP, OAuth 2.1 with PKCE).
 // Same shape as the Top Agent Tracker connector: a read-only MCP server, an OAuth approval page where the
@@ -311,14 +311,17 @@ async function checkOwnedParcels(args: any) {
     throw new Error('land_portal_owners must be one string per APN, in the same order as apns');
   }
   const rows = await rpc<LookupRow>('owned_parcels_lookup', { p_state: state, p_county: county, p_apns: list });
+  const columns = await ownerColumns(rows.filter((r) => r.property_id).map((r) => r.property_id as string));
   const results = rows.map((row, i) => {
+    const f = (row.property_id && columns.get(row.property_id)) || {};
+    const col = (k: string) => (typeof f[k] === 'string' ? (f[k] as string) : null);
     const base = {
       apn: row.apn_input,
       owned: row.owned,
       property_id: row.property_id,
       apn_stored: row.apn_stored,
       owner_full_name: row.owner_full_name,
-      owner_name_standard: displayOwnerName(row.owner_full_name),
+      owner_name_standard: standardOwnerName(row.owner_full_name, col('Owner 1 First Name'), col('Owner 1 Middle Name'), col('Owner 1 Last Name')),
       mailing_address: row.mailing_address,
       lp_property_id: row.lp_property_id,
     };
@@ -353,6 +356,23 @@ async function rpc<T>(name: string, body: Record<string, unknown>): Promise<T[]>
     throw new Error(`${name} failed (HTTP ${r.status}) ${detail.slice(0, 200)}`);
   }
   return ((await r.json()) ?? []) as T[];
+}
+
+// The Land Portal first, middle and last name columns for some properties (service key, read-only), keyed by property id.
+async function ownerColumns(ids: string[]): Promise<Map<string, Record<string, unknown>>> {
+  const out = new Map<string, Record<string, unknown>>();
+  const valid = [...new Set(ids)].filter((id) => UUID_RE.test(id));
+  for (let i = 0; i < valid.length; i += 200) {
+    const chunk = valid.slice(i, i + 200);
+    const r = await fetch(`${SUPABASE_URL}/rest/v1/properties?select=id,import_fields&id=in.(${chunk.join(',')})`, {
+      headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}` },
+    });
+    if (!r.ok) throw new Error(`properties lookup failed (HTTP ${r.status})`);
+    for (const row of ((await r.json()) ?? []) as { id: string; import_fields: Record<string, unknown> | null }[]) {
+      out.set(row.id, row.import_fields ?? {});
+    }
+  }
+  return out;
 }
 
 // One page of every owned parcel in a county, ordered by id. next_page_token is the last id when the page is full.
@@ -394,7 +414,7 @@ async function listOwnedParcels(args: any) {
       apn_normalized: row.apn_normalized,
       property_id: row.id,
       owner_full_name,
-      owner_name_standard: displayOwnerName(owner_full_name),
+      owner_name_standard: standardOwnerName(owner_full_name, str(fields['Owner 1 First Name']), str(fields['Owner 1 Middle Name']), str(fields['Owner 1 Last Name'])),
       mailing_address,
       acres: row.acreage,
       lp_property_id: row.landportal_property_id ?? row.internal_id,

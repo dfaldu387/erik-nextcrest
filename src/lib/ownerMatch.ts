@@ -19,7 +19,7 @@ const DROP = new Set([
 
 const ENTITY_WORDS = new Set([
   'LLC', 'INC', 'CORP', 'CORPORATION', 'CO', 'COMPANY', 'LP', 'LTD', 'TRUST', 'HOLDINGS', 'PROPERTIES', 'FARMS',
-  'ENTERPRISES', 'MANAGEMENT', 'SERVICES', 'GROUP', 'PARTNERS', 'PARTNERSHIP', 'BANK', 'FAMILY', 'CHURCH', 'UNIVERSITY',
+  'ENTERPRISES', 'MANAGEMENT', 'SERVICES', 'GROUP', 'PARTNERS', 'FARM', 'PARTNERSHIP', 'BANK', 'FAMILY', 'CHURCH', 'UNIVERSITY',
 ]);
 
 /** Standard tokens of one name: upper case, punctuation and "&" removed, filler words dropped. */
@@ -164,11 +164,40 @@ export function compareOwners(landPortalOwner: string | null | undefined, stored
 export function displayOwnerName(stored: string | null | undefined): string | null {
   const parties = storedParties(stored);
   if (parties.length === 0) return null;
+  // The first owner's first word is the surname in Land Portal order. A co-owner is rotated only when it starts with that
+  // same surname ("Brown Carrie B"). A co-owner already written first-last ("Fluchia Brunson") is left as it is.
+  const surname = parties[0].trim().split(/\s+/)[0].toUpperCase();
   return parties
-    .map((party) => {
+    .map((party, i) => {
       const words = party.trim().split(/\s+/);
       if (words.length < 2 || isEntity(nameTokens(party))) return party.trim();
+      if (i > 0 && words[0].toUpperCase() !== surname) return party.trim();
       return [...words.slice(1), words[0]].join(' ');
     })
     .join(', ');
+}
+
+// Standard owner name (FIRST MIDDLE LAST), using Land Portal's separate first, middle and last name columns when they
+// agree with the full owner name: every word of the columns is in the full name, and every word of the full name is in
+// the columns. A column that is cut short ("Lanic" for "Lanice") or a co-owner list fails that check and falls back to
+// displayOwnerName, which works from the full name alone.
+export function standardOwnerName(
+  fullName: string | null | undefined,
+  first?: string | null,
+  middle?: string | null,
+  last?: string | null,
+): string | null {
+  const full = (fullName ?? '').trim();
+  const columns = [first, middle, last].map((c) => (c ?? '').trim()).filter(Boolean);
+  if (!full || columns.length === 0 || full.includes(',')) return displayOwnerName(full);
+  const key = (w: string) => w.toUpperCase().replace(/[^A-Z0-9]/g, '');
+  const fullWords = full.split(/\s+/).map(key).filter(Boolean);
+  const columnWords = columns.join(' ').split(/\s+/).map(key).filter(Boolean);
+  const sameWords =
+    columnWords.length === fullWords.length &&
+    fullWords.every((w) => columnWords.includes(w)) &&
+    columnWords.every((w) => fullWords.includes(w));
+  if (!sameWords) return displayOwnerName(full);
+  const ordered = [first, middle, last].map((c) => (c ?? '').trim()).filter(Boolean);
+  return ordered.join(' ');
 }
