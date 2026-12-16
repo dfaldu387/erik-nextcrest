@@ -146,6 +146,16 @@ export function buildCommitRows(
       if (!mapped.apn.trim() || !mapped.state.trim() || !mapped.county.trim()) continue;
 
       const apn = mapped.apn.trim();
+      const details = readDetails(cells);
+      const importFields = details.import_fields ?? {};
+      const firstName  = (importFields['Owner 1 First Name']  as string | undefined ?? '').trim();
+      const middleName = (importFields['Owner 1 Middle Name'] as string | undefined ?? '').trim();
+      const lastName   = (importFields['Owner 1 Last Name']   as string | undefined ?? '').trim();
+      const builtName  = [firstName, middleName, lastName].filter(Boolean).join(' ');
+      // LP exports names as LAST FIRST MIDDLE in Owner Name(s) / Owner 1 Full Name.
+      // When the separate first/last/middle columns are present, use them to store FIRST MIDDLE LAST instead.
+      const ownerName  = builtName || mapped.ownerName.trim() || null;
+
       rows.push({
         internal_id: internalIdFor(mapped.state, mapped.county, apn),
         source: 'land_portal',
@@ -154,13 +164,13 @@ export function buildCommitRows(
         zip_code: mapped.zip.trim() || null,
         apn_raw: apn,
         acreage: parseAcres(mapped.acres),
-        owner_name: mapped.ownerName.trim() || null,
+        owner_name: ownerName,
         owner_type: verdict.isEntity ? 'Organization' : 'Individual',
         first_acquired_at: purchaseDate,
         marketing_status: 'never_contacted',
         total_contacts: 0,
         import_batch_id: batchId,
-        ...readDetails(cells),
+        ...details,
       });
     }
   }

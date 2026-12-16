@@ -1,0 +1,38 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>Nexcrest Supabase MCP - Connect Claude</title>
+<style>
+  body { font-family: system-ui, sans-serif; max-width: 360px; margin: 60px auto; padding: 0 16px; }
+  label { display: block; margin-bottom: 12px; font-size: 14px; }
+  input[type=email], input[type=password] { width: 100%; box-sizing: border-box; padding: 8px; margin-top: 4px; border: 1px solid #ccc; border-radius: 4px; font-size: 14px; }
+  button { width: 100%; padding: 10px; background: #1a1a1a; color: #fff; border: none; border-radius: 4px; font-size: 15px; cursor: pointer; }
+  button:hover { background: #333; }
+  .error { color: #c00; margin-bottom: 12px; font-size: 14px; }
+</style>
+</head>
+<body>
+<h2>Connect Claude to Nexcrest</h2>
+<p>Sign in with your Nexcrest admin account. Claude will get read-only access to the owned-parcel check.</p>
+<div id="err" class="error" style="display:none"></div>
+<form method="POST" action="/authorize" id="form">
+  <label>Email<input name="email" type="email" required autocomplete="email"></label>
+  <label>Password<input name="password" type="password" required autocomplete="current-password"></label>
+  <button type="submit">Approve</button>
+</form>
+<script>
+  var p = new URLSearchParams(location.search);
+  ['client_id','redirect_uri','code_challenge','state','response_type','code_challenge_method','scope','resource'].forEach(function(k) {
+    if (p.get(k)) {
+      var inp = document.createElement('input');
+      inp.type = 'hidden'; inp.name = k; inp.value = p.get(k);
+      document.getElementById('form').appendChild(inp);
+    }
+  });
+  var err = p.get('error');
+  if (err) { var d = document.getElementById('err'); d.textContent = err; d.style.display = ''; }
+</script>
+</body>
+</html>

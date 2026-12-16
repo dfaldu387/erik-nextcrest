@@ -89,7 +89,7 @@ const json = (status: number, body: unknown, extra: Record<string, string> = {})
   new Response(JSON.stringify(body), { status, headers: { 'Content-Type': 'application/json', ...CORS_HEADERS, ...extra } });
 
 const html = (status: number, body: string) =>
-  new Response(body, { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
+  new Response(new TextEncoder().encode(body), { status, headers: { 'Content-Type': 'text/html; charset=utf-8' } });
 
 const esc = (s: string) =>
   s.replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]!);
@@ -129,7 +129,7 @@ function loginPage(params: Record<string, string>, error?: string): Response {
   return html(
     200,
     `<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>NextCrest - connect Claude</title>
+<title>Nexcrest Supabase MCP - connect Claude</title>
 <body style="font-family:system-ui;max-width:360px;margin:60px auto;padding:0 16px">
 <h2>Connect Claude to NextCrest</h2>
 <p>Sign in with your NextCrest admin account. Claude will get read-only access to the owned-parcel check.</p>
@@ -180,9 +180,14 @@ async function checkAuthorizeParams(q: URLSearchParams): Promise<{ ok: true; par
 
 async function authorize(req: Request): Promise<Response> {
   if (req.method === 'GET') {
-    const check = await checkAuthorizeParams(new URL(req.url).searchParams);
-    if (!check.ok) return html(400, `<p>${esc(check.message)}</p>`);
-    return loginPage(check.params);
+    const sp = new URL(req.url).searchParams;
+    const check = await checkAuthorizeParams(sp);
+    if (!check.ok) return json(400, { error: 'invalid_request', error_description: check.message });
+    // Serve the login page as a static file from the app host to avoid Supabase
+    // Edge Runtime forcing Content-Type: text/plain on HTML responses.
+    const loginUrl = new URL(`${BASE}/oauth-login.html`);
+    for (const [k, v] of sp) loginUrl.searchParams.set(k, v);
+    return Response.redirect(loginUrl.toString(), 302);
   }
 
   // POST: sign in and issue a short-lived code
@@ -191,10 +196,17 @@ async function authorize(req: Request): Promise<Response> {
   for (const k of ['client_id', 'redirect_uri', 'code_challenge', 'state']) params[k] = String(form.get(k) ?? '');
   const search = new URLSearchParams({ ...params, response_type: 'code', code_challenge_method: 'S256' });
   const check = await checkAuthorizeParams(search);
-  if (!check.ok) return html(400, `<p>${esc(check.message)}</p>`);
+  if (!check.ok) return json(400, { error: 'invalid_request', error_description: check.message });
 
   const userId = await adminLogin(String(form.get('email') ?? ''), String(form.get('password') ?? ''));
-  if (!userId) return loginPage(params, 'Sign-in failed, or this account is not an admin.');
+  if (!userId) {
+    const loginUrl = new URL(`${BASE}/oauth-login.html`);
+    for (const [k, v] of Object.entries(params)) loginUrl.searchParams.set(k, v);
+    loginUrl.searchParams.set('response_type', 'code');
+    loginUrl.searchParams.set('code_challenge_method', 'S256');
+    loginUrl.searchParams.set('error', 'Sign-in failed, or this account is not an admin.');
+    return Response.redirect(loginUrl.toString(), 302);
+  }
 
   const code = await sign({
     typ: 'code',
@@ -238,7 +250,7 @@ const TOOL = {
   description:
     'Read-only. For one County (State + County) and a list of APNs, reports which parcels NextCrest already owns. ' +
     'Matches on normalized APN (spaces, dashes, dots, underscores and slashes are ignored). For each APN it returns the ' +
-    'APN exactly as stored (apn_stored), the owner name, the mailing address and the Land Portal property id when stored.',
+    'APN exactly as stored (apn_stored), the owner name, the full mailing address (street, city, state ZIP) and the Nexcrest internal ID.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -256,7 +268,7 @@ const LIST_TOOL = {
   name: 'list_owned_parcels',
   description:
     'Read-only. Lists every parcel NextCrest owns in one County (State + County), one page at a time. Each parcel has the APN ' +
-    'as stored, the normalized APN, the owner name, the mailing address, acres and the Land Portal property id when stored. ' +
+    'as stored, the normalized APN, the owner name, the full mailing address (street, city, state ZIP), acres and the Nexcrest internal ID. ' +
     'When next_page_token is not null, pass it back as page_token to get the next page.',
   inputSchema: {
     type: 'object',
@@ -333,27 +345,62 @@ async function listOwnedParcels(args: any) {
 
   // Paging and the county rule come from owned_parcels_after (migration 102).
   const rows = await rpc<ParcelRow>('owned_parcels_after', { p_state: state, p_county: county, p_after: token, p_limit: pageSize });
-  const parcels = rows.map((row) => ({
-    apn_stored: row.apn_raw,
-    apn_normalized: row.apn_normalized,
-    property_id: row.id,
-    owner_full_name: row.owner_name,
-    mailing_address: row.mailing_address,
-    acres: row.acreage,
-    lp_property_id: row.original_source_id,
-  }));
+  const parcels = rows.map((row) => {
+    const fields = row.import_fields ?? {};
+    const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
+
+    // Owner name: reconstruct FIRST MIDDLE LAST from import_fields when LP stored the parts separately.
+    // Falls back to stripping doubled names, then the raw stored value.
+    const firstName  = str(fields['Owner 1 First Name']);
+    const middleName = str(fields['Owner 1 Middle Name']);
+    const lastName   = str(fields['Owner 1 Last Name']);
+    const builtName  = [firstName, middleName, lastName].filter(Boolean).join(' ');
+    let owner_full_name: string | null;
+    if (builtName) {
+      owner_full_name = builtName;
+    } else {
+      const rawName = row.owner_name ?? '';
+      const nameMatch = rawName.match(/^(.+) \1$/);
+      owner_full_name = nameMatch ? nameMatch[1] : rawName || null;
+    }
+
+    // Full mailing address. For older imports city/state/zip may be null in dedicated columns
+    // but still present in import_fields under the original LP column names.
+    const city  = row.mailing_city?.trim()  || str(fields['Mail City']);
+    const mst   = row.mailing_state?.trim() || str(fields['Mail State']);
+    const zip   = row.mailing_zip?.trim()   || str(fields['Mail Zip']);
+    const stateZip = [mst, zip].filter(Boolean).join(' ');
+    const mailing_address = [(row.mailing_address ?? '').trim(), city, stateZip]
+      .filter(Boolean)
+      .join(', ') || null;
+
+    return {
+      apn_stored: row.apn_raw,
+      apn_normalized: row.apn_normalized,
+      property_id: row.id,
+      owner_full_name,
+      mailing_address,
+      acres: row.acreage,
+      lp_property_id: row.landportal_property_id ?? row.internal_id,
+    };
+  });
   const next = rows.length === pageSize ? rows[rows.length - 1].id : null;
   return { state, county, page_size: pageSize, count: parcels.length, next_page_token: next, parcels };
 }
 
 type ParcelRow = {
   id: string;
+  internal_id: string | null;
+  landportal_property_id: string | null;
   apn_raw: string | null;
   apn_normalized: string | null;
   owner_name: string | null;
   mailing_address: string | null;
+  mailing_city: string | null;
+  mailing_state: string | null;
+  mailing_zip: string | null;
+  import_fields: Record<string, unknown> | null;
   acreage: number | string | null;
-  original_source_id: string | null;
 };
 
 
@@ -374,7 +421,7 @@ async function handleRpc(msg: any): Promise<Record<string, unknown> | null> {
           result: {
             protocolVersion: PROTOCOL_VERSION,
             capabilities: { tools: {} },
-            serverInfo: { name: 'nextcrest-owned-parcels', version: '1.0.0' },
+            serverInfo: { name: 'Nexcrest Supabase MCP', version: '1.0.0' },
             instructions:
               'Read-only access to NextCrest owned parcels. Use check_owned_parcels with State, County and APNs before exporting from Land Portal. Use list_owned_parcels to page through every owned parcel in a county.',
           },

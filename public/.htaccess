@@ -1,0 +1,10 @@
+# Apache: send every address that is not a real file or folder to the app (index.html),
+# so pages such as /inbox or /properties/123 load when opened or refreshed directly.
+<IfModule mod_rewrite.c>
+  RewriteEngine On
+  RewriteBase /
+  RewriteRule ^index\.html$ - [L]
+  RewriteCond %{REQUEST_FILENAME} !-f
+  RewriteCond %{REQUEST_FILENAME} !-d
+  RewriteRule . /index.html [L]
+</IfModule>
