@@ -148,13 +148,13 @@ export function buildCommitRows(
       const apn = mapped.apn.trim();
       const details = readDetails(cells);
       const importFields = details.import_fields ?? {};
+      // Store the full owner name as Land Portal gives it, with co-owners. The separate Owner 1 first/middle/last
+      // columns are only a fallback: they are sometimes cut short or out of order, and they drop co-owners.
       const firstName  = (importFields['Owner 1 First Name']  as string | undefined ?? '').trim();
       const middleName = (importFields['Owner 1 Middle Name'] as string | undefined ?? '').trim();
       const lastName   = (importFields['Owner 1 Last Name']   as string | undefined ?? '').trim();
       const builtName  = [firstName, middleName, lastName].filter(Boolean).join(' ');
-      // LP exports names as LAST FIRST MIDDLE in Owner Name(s) / Owner 1 Full Name.
-      // When the separate first/last/middle columns are present, use them to store FIRST MIDDLE LAST instead.
-      const ownerName  = builtName || mapped.ownerName.trim() || null;
+      const ownerName  = mapped.ownerName.trim() || builtName || null;
 
       rows.push({
         internal_id: internalIdFor(mapped.state, mapped.county, apn),

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { compareOwners, normalizeOwnerName, storedParties, wordsMatch } from './ownerMatch';
+import { compareOwners, displayOwnerName, normalizeOwnerName, storedParties, wordsMatch } from './ownerMatch';
 
 describe('normalizeOwnerName', () => {
   it('upper-cases, strips punctuation and filler words', () => {
@@ -84,5 +84,20 @@ describe('compareOwners', () => {
   it('reports missing data', () => {
     expect(compareOwners('SMITH JOHN', null).verdict).toBe('no_stored_owner');
     expect(compareOwners('', 'Smith John').verdict).toBe('no_land_portal_owner');
+  });
+});
+
+describe('displayOwnerName', () => {
+  it('turns Land Portal LAST FIRST MIDDLE into FIRST MIDDLE LAST', () => {
+    expect(displayOwnerName('Hamilton Stewart Barbara')).toBe('Stewart Barbara Hamilton');
+    expect(displayOwnerName('Brown Robert P, Brown Carrie B')).toBe('Robert P Brown, Carrie B Brown');
+  });
+  it('uses the full name, so a cut-short split column does not shorten it', () => {
+    expect(displayOwnerName('Potts Middleton Elva Lanice')).toBe('Middleton Elva Lanice Potts');
+  });
+  it('keeps entities and single names as they are', () => {
+    expect(displayOwnerName('MKNS 210 LLC')).toBe('MKNS 210 LLC');
+    expect(displayOwnerName('Hatfield')).toBe('Hatfield');
+    expect(displayOwnerName('')).toBeNull();
   });
 });

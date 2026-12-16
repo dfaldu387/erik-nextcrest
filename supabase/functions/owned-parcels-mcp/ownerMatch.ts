@@ -156,3 +156,19 @@ export function compareOwners(landPortalOwner: string | null | undefined, stored
     note: 'No stored owner matches the Land Portal owner. The parcel probably sold; the old owner should be skipped.',
   };
 }
+
+// Land Portal writes a person as LAST FIRST MIDDLE. For display the standard form is FIRST MIDDLE LAST, e.g.
+// "Hamilton Stewart Barbara" -> "Stewart Barbara Hamilton". The full name is used rather than Land Portal's split
+// first/last columns, because those are sometimes cut short ("Lanic" for "Lanice"). Entities keep their name; co-owner
+// lists are converted one owner at a time.
+export function displayOwnerName(stored: string | null | undefined): string | null {
+  const parties = storedParties(stored);
+  if (parties.length === 0) return null;
+  return parties
+    .map((party) => {
+      const words = party.trim().split(/\s+/);
+      if (words.length < 2 || isEntity(nameTokens(party))) return party.trim();
+      return [...words.slice(1), words[0]].join(' ');
+    })
+    .join(', ');
+}

@@ -1,4 +1,4 @@
-import { compareOwners } from './ownerMatch.ts';
+import { compareOwners, displayOwnerName } from './ownerMatch.ts';
 
 // Nexcrest owned-parcels connector for claude.ai (remote MCP over HTTP, OAuth 2.1 with PKCE).
 // Same shape as the Top Agent Tracker connector: a read-only MCP server, an OAuth approval page where the
@@ -318,6 +318,7 @@ async function checkOwnedParcels(args: any) {
       property_id: row.property_id,
       apn_stored: row.apn_stored,
       owner_full_name: row.owner_full_name,
+      owner_name_standard: displayOwnerName(row.owner_full_name),
       mailing_address: row.mailing_address,
       lp_property_id: row.lp_property_id,
     };
@@ -371,20 +372,12 @@ async function listOwnedParcels(args: any) {
     const fields = row.import_fields ?? {};
     const str = (v: unknown) => (typeof v === 'string' ? v.trim() : '');
 
-    // Owner name: reconstruct FIRST MIDDLE LAST from import_fields when LP stored the parts separately.
-    // Falls back to stripping doubled names, then the raw stored value.
-    const firstName  = str(fields['Owner 1 First Name']);
-    const middleName = str(fields['Owner 1 Middle Name']);
-    const lastName   = str(fields['Owner 1 Last Name']);
-    const builtName  = [firstName, middleName, lastName].filter(Boolean).join(' ');
-    let owner_full_name: string | null;
-    if (builtName) {
-      owner_full_name = builtName;
-    } else {
-      const rawName = row.owner_name ?? '';
-      const nameMatch = rawName.match(/^(.+) \1$/);
-      owner_full_name = nameMatch ? nameMatch[1] : rawName || null;
-    }
+    // Owner name: the full owner name as imported, with co-owners kept. The separate Owner 1 first/middle/last
+    // columns from Land Portal are not rebuilt here: they are sometimes cut short or out of order, and rebuilding
+    // from them dropped co-owners and changed the word order. Only a doubled name ("JOHN SMITH JOHN SMITH") is cleaned.
+    const rawName = (row.owner_name ?? '').trim();
+    const nameMatch = rawName.match(/^(.+) \1$/);
+    const owner_full_name = nameMatch ? nameMatch[1] : rawName || null;
 
     // Full mailing address. For older imports city/state/zip may be null in dedicated columns
     // but still present in import_fields under the original LP column names.
@@ -401,6 +394,7 @@ async function listOwnedParcels(args: any) {
       apn_normalized: row.apn_normalized,
       property_id: row.id,
       owner_full_name,
+      owner_name_standard: displayOwnerName(owner_full_name),
       mailing_address,
       acres: row.acreage,
       lp_property_id: row.landportal_property_id ?? row.internal_id,
