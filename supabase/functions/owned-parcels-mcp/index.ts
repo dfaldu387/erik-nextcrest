@@ -323,7 +323,8 @@ async function checkOwnedParcels(args: any) {
   const rows = await rpc<LookupRow>('owned_parcels_lookup', { p_state: state, p_county: county, p_apns: list });
   const columns = await ownerColumns(rows.filter((r) => r.property_id).map((r) => r.property_id as string));
   const results = rows.map((row, i) => {
-    const f = (row.property_id && columns.get(row.property_id)) || {};
+    const cached = row.property_id ? columns.get(row.property_id) : undefined;
+    const f = cached?.fields ?? {};
     const col = (k: string) => (typeof f[k] === 'string' ? (f[k] as string) : null);
     const base = {
       apn: row.apn_input,
@@ -332,7 +333,7 @@ async function checkOwnedParcels(args: any) {
       apn_stored: row.apn_stored,
       owner_full_name: row.owner_full_name,
       owner_name_standard: standardOwnerName(row.owner_full_name, col('Owner 1 First Name'), col('Owner 1 Middle Name'), col('Owner 1 Last Name')),
-      last_sale_date: lastSaleDate(f),
+      last_sale_date: cached?.last_sale_date ?? lastSaleDate(f),
       mailing_address: row.mailing_address,
       lp_property_id: row.lp_property_id,
     };
@@ -379,17 +380,17 @@ function lastSaleDate(fields: Record<string, unknown>): string | null {
 }
 
 // The Land Portal first, middle and last name columns for some properties (service key, read-only), keyed by property id.
-async function ownerColumns(ids: string[]): Promise<Map<string, Record<string, unknown>>> {
-  const out = new Map<string, Record<string, unknown>>();
+async function ownerColumns(ids: string[]): Promise<Map<string, { fields: Record<string, unknown>; last_sale_date: string | null }>> {
+  const out = new Map<string, { fields: Record<string, unknown>; last_sale_date: string | null }>();
   const valid = [...new Set(ids)].filter((id) => UUID_RE.test(id));
   for (let i = 0; i < valid.length; i += 200) {
     const chunk = valid.slice(i, i + 200);
-    const r = await fetch(`${SUPABASE_URL}/rest/v1/properties?select=id,import_fields&id=in.(${chunk.join(',')})`, {
+    const r = await fetch(`${SUPABASE_URL}/rest/v1/properties?select=id,import_fields,last_sale_date&id=in.(${chunk.join(',')})`, {
       headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}` },
     });
     if (!r.ok) throw new Error(`properties lookup failed (HTTP ${r.status})`);
-    for (const row of ((await r.json()) ?? []) as { id: string; import_fields: Record<string, unknown> | null }[]) {
-      out.set(row.id, row.import_fields ?? {});
+    for (const row of ((await r.json()) ?? []) as { id: string; import_fields: Record<string, unknown> | null; last_sale_date: string | null }[]) {
+      out.set(row.id, { fields: row.import_fields ?? {}, last_sale_date: row.last_sale_date ?? null });
     }
   }
   return out;
@@ -435,7 +436,7 @@ async function listOwnedParcels(args: any) {
       property_id: row.id,
       owner_full_name,
       owner_name_standard: standardOwnerName(owner_full_name, str(fields['Owner 1 First Name']), str(fields['Owner 1 Middle Name']), str(fields['Owner 1 Last Name'])),
-      last_sale_date: lastSaleDate(fields),
+      last_sale_date: row.last_sale_date ?? lastSaleDate(fields),
       mailing_address,
       acres: row.acreage,
       // The real Land Portal ID only. internal_id is our own key, never a Land Portal ID, so it is not used here.
@@ -455,6 +456,282 @@ async function listCounties(_args: any) {
   return { count: counties.length, counties };
 }
 
+const PLAN_TOOL = {
+  name: 'plan_purchase_run',
+  description:
+    'Read-only dry run for one County (State + County). Give the APNs from a Land Portal search, the Land Portal owner for each APN, and the prices. ' +
+    'It reports, before any purchase or skip trace: parcels already owned (excluded), new parcels to buy and their cost, owned parcels whose owner changed, ' +
+    'parcels to review (held), and the skip-trace count and cost after reusing contacts already on file. ' +
+    'It never buys, imports, exports or skip traces, and it writes nothing. Each run needs the caller to approve any spend.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      state: { type: 'string', description: 'State name or code, e.g. "Alabama" or "AL"' },
+      county: { type: 'string', description: 'County name, e.g. "Macon"' },
+      apns: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: MAX_APNS, description: 'APNs from the Land Portal search' },
+      land_portal_owners: {
+        type: 'array',
+        items: { type: 'string' },
+        maxItems: MAX_APNS,
+        description: 'Land Portal owner name for each APN, same order as apns. Needed for the owner-change and contact-reuse checks.',
+      },
+      price_per_new_parcel: { type: 'number', minimum: 0, description: 'Land Portal cost of one new parcel, in dollars' },
+      price_per_skip_trace: { type: 'number', minimum: 0, description: 'Cost of one skip trace, in dollars' },
+    },
+    required: ['state', 'county', 'apns', 'price_per_new_parcel', 'price_per_skip_trace'],
+    additionalProperties: false,
+  },
+  annotations: READ_ONLY,
+};
+
+// Owner keys for owner names as Land Portal gives them (exact match on properties.owner_name), keyed by owner name.
+async function ownerKeysByName(names: string[]): Promise<Map<string, Set<string>>> {
+  const out = new Map<string, Set<string>>();
+  const valid = [...new Set(names.map((n) => n.trim()).filter(Boolean))];
+  for (let i = 0; i < valid.length; i += 100) {
+    const chunk = valid.slice(i, i + 100);
+    const list = `(${chunk.map((n) => `"${n.replace(/\\/g, '\\\\').replace(/"/g, '\\"')}"`).join(',')})`;
+    const r = await fetch(
+      `${SUPABASE_URL}/rest/v1/properties?select=owner_name,owner_key&owner_key=not.is.null&owner_name=in.${encodeURIComponent(list)}`,
+      { headers: { apikey: SERVICE_KEY, Authorization: `Bearer ${SERVICE_KEY}` } },
+    );
+    if (!r.ok) throw new Error(`owner key lookup failed (HTTP ${r.status})`);
+    for (const row of ((await r.json()) ?? []) as { owner_name: string; owner_key: string }[]) {
+      if (!out.has(row.owner_name)) out.set(row.owner_name, new Set());
+      out.get(row.owner_name)!.add(row.owner_key);
+    }
+  }
+  return out;
+}
+
+async function planPurchaseRun(args: any) {
+  const state = String(args?.state ?? '');
+  const county = String(args?.county ?? '');
+  const apns: unknown = args?.apns;
+  if (!NAME_RE.test(state)) throw new Error('state must be a state name or code, letters only');
+  if (!NAME_RE.test(county)) throw new Error('county must be a county name, letters only');
+  if (!Array.isArray(apns) || apns.length === 0 || apns.length > MAX_APNS || !apns.every((a) => typeof a === 'string')) {
+    throw new Error(`apns must be 1 to ${MAX_APNS} strings; split a longer list into runs`);
+  }
+  const pNew = Number(args?.price_per_new_parcel);
+  const pTrace = Number(args?.price_per_skip_trace);
+  if (!Number.isFinite(pNew) || pNew < 0) throw new Error('price_per_new_parcel must be a number of 0 or more');
+  if (!Number.isFinite(pTrace) || pTrace < 0) throw new Error('price_per_skip_trace must be a number of 0 or more');
+
+  const list = apns as string[];
+  const lpOwners: string[] | null = Array.isArray(args?.land_portal_owners) ? args.land_portal_owners : null;
+  const check = await checkOwnedParcels({ state, county, apns: list, land_portal_owners: lpOwners ?? undefined });
+  const results = check.results as any[];
+
+  const newParcels: any[] = [];
+  const ownedSame: any[] = [];
+  const ownerChanged: any[] = [];
+  const review: any[] = [];
+  results.forEach((r, i) => {
+    const lpOwner = lpOwners ? (lpOwners[i] ?? '').trim() : '';
+    if (!r.owned) {
+      newParcels.push({ apn: r.apn, lp_owner: lpOwner || null });
+    } else if (r.owner_match === 'same_owner') {
+      ownedSame.push({ apn: r.apn });
+    } else if (r.owner_match === 'owner_changed') {
+      ownerChanged.push({ apn: r.apn, stored_owner: r.owner_full_name, lp_owner: lpOwner || null, last_sale_date: r.last_sale_date });
+    } else if (r.owner_match === undefined) {
+      // No Land Portal owners were given, so the owner check did not run. The parcel is owned and is kept as is.
+      ownedSame.push({ apn: r.apn, note: 'owner check not run' });
+    } else {
+      review.push({ apn: r.apn, verdict: r.owner_match, stored_owner: r.owner_full_name, lp_owner: lpOwner || null });
+    }
+  });
+
+  // Skip-trace candidates: parcels to buy (owner comes with the purchase; the Land Portal owner stands in for it)
+  // and owned parcels whose owner changed (the new owner is the one to trace). Held parcels are not traced.
+  const candidates = [...newParcels, ...ownerChanged];
+  let reusable = 0;
+  const reusedApns: string[] = [];
+  if (lpOwners && candidates.length) {
+    const keysByName = await ownerKeysByName(candidates.map((c) => c.lp_owner ?? '').filter(Boolean));
+    const allKeys = [...new Set([...keysByName.values()].flatMap((s) => [...s]))];
+    const usable = new Set<string>();
+    for (let i = 0; i < allKeys.length; i += 200) {
+      const rows = await rpc<{ owner_key: string }>('owners_with_usable_phone', { p_owner_keys: allKeys.slice(i, i + 200) });
+      rows.forEach((r) => usable.add(r.owner_key));
+    }
+    for (const c of candidates) {
+      const keys = c.lp_owner ? keysByName.get(c.lp_owner) : undefined;
+      if (keys && [...keys].some((k) => usable.has(k))) {
+        reusable++;
+        reusedApns.push(c.apn);
+      }
+    }
+  }
+  const toTrace = candidates.length - reusable;
+
+  const purchaseCost = Math.round(newParcels.length * pNew * 100) / 100;
+  const traceCost = Math.round(toTrace * pTrace * 100) / 100;
+  const notes: string[] = [];
+  if (!lpOwners) notes.push('No land_portal_owners given: owner changes and contact reuse were not checked, so every parcel to buy is counted for skip trace.');
+  notes.push('Owners of parcels to buy are not known until the purchase arrives; the Land Portal owner name is used to estimate reuse, so the reuse count is approximate and the skip-trace count may be high.');
+  notes.push('Contact reuse matches the Land Portal owner name to stored owner names and checks for a usable phone (same rule as the skip-trace planner). The reuse window in months is not applied.');
+  if (new Set(list).size !== list.length) notes.push('Some APNs were repeated in the input; each counts once in the totals.');
+
+  return {
+    state,
+    county,
+    apns_checked: list.length,
+    dry_run: true,
+    summary: {
+      already_owned_excluded: results.length - newParcels.length,
+      new_to_buy: newParcels.length,
+      owned_same_owner: ownedSame.length,
+      owner_changed: ownerChanged.length,
+      review_held: review.length,
+    },
+    purchase: { parcels: newParcels.length, price_per_parcel: pNew, estimated_cost: purchaseCost },
+    skip_trace: {
+      candidates: candidates.length,
+      reusable_contact_on_file: reusable,
+      to_trace: toTrace,
+      price_per_trace: pTrace,
+      estimated_cost: traceCost,
+    },
+    estimated_total: Math.round((purchaseCost + traceCost) * 100) / 100,
+    approval_needed: 'Nothing is bought or traced by this tool. Each purchase and each skip-trace batch needs the owner’s explicit approval.',
+    lists: {
+      new_to_buy_apns: newParcels.map((p) => p.apn),
+      owner_changed: ownerChanged,
+      review_held: review,
+      skip_trace_reused_apns: reusedApns,
+    },
+    notes,
+  };
+}
+
+// ---------------------------------------------------------------------------
+// Land Portal county search (step 1 of the county job). Filter search only: it reads parcels and never creates an
+// export, so no export tokens are used. The filters come in with each call (from the project that holds the rules);
+// nothing about the rules is stored here. Requests run about 1 a second, under the 60 a minute limit.
+// ---------------------------------------------------------------------------
+const LANDPORT_API = 'https://api.landportal.com/v2';
+const SEARCH_MAX_PAGES = 40; // 100 rows a page, so up to 4,000 parcels a county list
+
+const SEARCH_TOOL = {
+  name: 'search_land_portal_county',
+  description:
+    'Read-only. Searches Land Portal for one county using the filter list given in this call (filters). The rules are not stored here: ' +
+    'pass the exact Land Portal filter objects from the project that holds the criteria. Filter search only: no export, no purchase, no writes. ' +
+    'Removes repeated APNs and marks each parcel owned or new against our records.',
+  inputSchema: {
+    type: 'object',
+    properties: {
+      state: { type: 'string', description: 'State name or code, e.g. "Texas" or "TX"' },
+      county: { type: 'string', description: 'County name, e.g. "Smith"' },
+      fips: { type: 'string', description: '5-digit county FIPS code, e.g. "48423" for Smith County, TX' },
+      filters: {
+        type: 'array',
+        minItems: 1,
+        maxItems: 40,
+        description:
+          'Land Portal V2 filter objects, exactly as the project sends them, e.g. {"key":"vacant","operator":"boolean","value":true}. Do not include fips here; the county goes in fips.',
+        items: {
+          type: 'object',
+          properties: { key: { type: 'string' }, operator: { type: 'string' } },
+          required: ['key', 'operator'],
+          additionalProperties: true,
+        },
+      },
+    },
+    required: ['state', 'county', 'fips', 'filters'],
+    additionalProperties: false,
+  },
+  annotations: READ_ONLY,
+};
+
+async function searchLandPortalCounty(args: any) {
+  const state = String(args?.state ?? '');
+  const county = String(args?.county ?? '');
+  const fips = String(args?.fips ?? '');
+  if (!NAME_RE.test(state)) throw new Error('state must be a state name or code, letters only');
+  if (!NAME_RE.test(county)) throw new Error('county must be a county name, letters only');
+  if (!/^\d{5}$/.test(fips)) throw new Error('fips must be a 5-digit county code');
+  const filters: unknown = args?.filters;
+  if (!Array.isArray(filters) || filters.length === 0 || filters.length > 40) throw new Error('filters must be 1 to 40 filter objects');
+  for (const f of filters as any[]) {
+    if (!f || typeof f !== 'object' || typeof f.key !== 'string' || typeof f.operator !== 'string') {
+      throw new Error('each filter needs a key and an operator (Land Portal V2 format)');
+    }
+    if (f.key === 'fips') throw new Error('do not put fips in filters; pass it as fips');
+  }
+  const key = Deno.env.get('LANDPORT_V2_API_KEY') ?? '';
+  if (!key) throw new Error('Land Portal key is not set on the connector');
+
+  type LpRow = { apn: string; owner_full_name: string | null; lot_size_acres: number | null; street_address: string | null; property_id: string | null };
+  const raw: LpRow[] = [];
+  let total = 0;
+  let token: string | undefined;
+  let pages = 0;
+  do {
+    const q = new URLSearchParams({ page_size: '100' });
+    if (token) q.set('page_token', token);
+    const r = await fetch(`${LANDPORT_API}/filter-data?${q}`, {
+      method: 'POST',
+      headers: { Authorization: `Bearer ${key}`, 'Content-Type': 'application/json' },
+      body: JSON.stringify({ fips: [fips], filters }),
+    });
+    const j = await r.json().catch(() => null);
+    if (!r.ok || !j?.data) throw new Error(`Land Portal search failed (HTTP ${r.status}) ${String(j?.message ?? '').slice(0, 160)}`);
+    if (pages === 0) total = Number(j.data.count) || 0;
+    raw.push(...((j.data.properties ?? []) as LpRow[]));
+    token = j.data.next_page_token || undefined;
+    pages++;
+    if (token) await new Promise((res) => setTimeout(res, 1000));
+  } while (token && pages < SEARCH_MAX_PAGES);
+  const truncated = Boolean(token);
+
+  // Remove repeated APNs, keeping the first occurrence.
+  const seen = new Set<string>();
+  const unique: LpRow[] = [];
+  for (const row of raw) {
+    const k = String(row.apn ?? '').trim();
+    if (!k || seen.has(k)) continue;
+    seen.add(k);
+    unique.push({ ...row, apn: k });
+  }
+
+  // Owned check against our records, in batches (read-only database function).
+  const ownedSet = new Set<string>();
+  for (let i = 0; i < unique.length; i += 200) {
+    const batch = unique.slice(i, i + 200).map((r) => r.apn);
+    const rows = await rpc<{ apn_input: string; owned: boolean }>('owned_parcels_lookup', { p_state: state, p_county: county, p_apns: batch });
+    rows.forEach((r) => {
+      if (r.owned) ownedSet.add(r.apn_input);
+    });
+  }
+
+  const parcels = unique.map((r) => ({
+    apn: r.apn,
+    owner: r.owner_full_name,
+    acres: r.lot_size_acres,
+    address: r.street_address,
+    already_owned: ownedSet.has(r.apn),
+  }));
+  const alreadyOwned = parcels.filter((p) => p.already_owned).length;
+  return {
+    state,
+    county,
+    fips,
+    filter_keys: (filters as any[]).map((f) => f.key),
+    land_portal_count: total,
+    found: raw.length,
+    duplicates_removed: raw.length - unique.length,
+    unique: unique.length,
+    already_owned: alreadyOwned,
+    new: unique.length - alreadyOwned,
+    truncated,
+    no_export_used: true,
+    parcels,
+  };
+}
+
 type ParcelRow = {
   id: string;
   internal_id: string | null;
@@ -467,6 +744,7 @@ type ParcelRow = {
   mailing_state: string | null;
   mailing_zip: string | null;
   import_fields: Record<string, unknown> | null;
+  last_sale_date: string | null;
   acreage: number | string | null;
 };
 
@@ -490,17 +768,17 @@ async function handleRpc(msg: any): Promise<Record<string, unknown> | null> {
             capabilities: { tools: {} },
             serverInfo: { name: 'Nexcrest Supabase MCP', version: '1.0.0' },
             instructions:
-              'Read-only access to Nexcrest owned parcels. Use list_counties to see every county we hold. Use check_owned_parcels with State, County and APNs before exporting from Land Portal. Use list_owned_parcels to page through every owned parcel in a county.',
+              'Read-only access to Nexcrest owned parcels. Use list_counties to see every county we hold. Use check_owned_parcels with State, County and APNs before exporting from Land Portal. Use list_owned_parcels to page through every owned parcel in a county. Use plan_purchase_run for a dry run before any purchase: it counts what is already owned, what is new, owner changes and skip-trace needs, with estimated costs. It never buys or traces anything; every spend needs the owner’s approval.',
           },
         };
       case 'ping':
         return { jsonrpc: '2.0', id, result: {} };
       case 'tools/list':
-        return { jsonrpc: '2.0', id, result: { tools: [COUNTIES_TOOL, TOOL, LIST_TOOL] } };
+        return { jsonrpc: '2.0', id, result: { tools: [COUNTIES_TOOL, TOOL, LIST_TOOL, SEARCH_TOOL, PLAN_TOOL] } };
       case 'tools/call': {
         const name = msg.params?.name;
         const handler =
-          name === COUNTIES_TOOL.name ? listCounties : name === TOOL.name ? checkOwnedParcels : name === LIST_TOOL.name ? listOwnedParcels : null;
+          name === COUNTIES_TOOL.name ? listCounties : name === TOOL.name ? checkOwnedParcels : name === LIST_TOOL.name ? listOwnedParcels : name === PLAN_TOOL.name ? planPurchaseRun : name === SEARCH_TOOL.name ? searchLandPortalCounty : null;
         if (!handler) return rpcError(id, -32602, 'Unknown tool');
         try {
           const data = await handler(msg.params.arguments);
