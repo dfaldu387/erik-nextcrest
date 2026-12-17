@@ -446,12 +446,12 @@ async function listOwnedParcels(args: any) {
   return { state, county, page_size: pageSize, count: parcels.length, next_page_token: next, parcels };
 }
 
-// Every county we hold, with its parcel count, from get_market_summary() (migration 095). No arguments.
+// Every county we hold, with its parcel count, from list_counties() (migration 127). No arguments.
 async function listCounties(_args: any) {
-  const rows = await rpc<{ state: string; county: string; record_count: number }>('get_market_summary', {});
+  const rows = await rpc<{ state: string; county: string; parcels: number }>('list_counties', {});
   const counties = rows
     .filter((r) => r.state && r.county)
-    .map((r) => ({ state: r.state, county: r.county, parcels: Number(r.record_count) }));
+    .map((r) => ({ state: r.state, county: r.county, parcels: Number(r.parcels) }));
   return { count: counties.length, counties };
 }
 

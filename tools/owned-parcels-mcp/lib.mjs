@@ -93,10 +93,10 @@ export async function checkOwned(input, env = loadEnv()) {
   };
 }
 
-// Every county we hold, with its parcel count, from get_market_summary() (migration 095). Read-only, signed in as admin.
+// Every county we hold, with its parcel count, from list_counties() (migration 127). Read-only, signed in as admin.
 export async function listCounties(env = loadEnv()) {
   const { url, key, token } = await signInAsAdmin(env);
-  const res = await fetch(`${url}/rest/v1/rpc/get_market_summary`, {
+  const res = await fetch(`${url}/rest/v1/rpc/list_counties`, {
     method: 'POST',
     headers: { apikey: key, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
     body: '{}',
@@ -105,6 +105,6 @@ export async function listCounties(env = loadEnv()) {
   const rows = await res.json();
   const counties = rows
     .filter((r) => r.state && r.county)
-    .map((r) => ({ state: r.state, county: r.county, parcels: Number(r.record_count) }));
+    .map((r) => ({ state: r.state, county: r.county, parcels: Number(r.parcels) }));
   return { count: counties.length, counties };
 }
