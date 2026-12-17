@@ -17,6 +17,7 @@ import { freshExportPlan } from '@/lib/exportOptOuts';
 import { texterFileName } from '@/lib/sellingZip';
 import { countyCountsFor, sellingZipFor } from '@/lib/sellingZipLive';
 import { TEXTER_HEADERS, texterPhones, texterRow, usablePhoneCount } from '@/lib/texterFile';
+import { applyOwnerGate, parseOwnerCheckSummary, type OwnerCheckSummary } from '@/lib/ownerGate';
 import { validateTexterExport } from '@/lib/texterValidation';
 import { downloadCsv, toTexterCsv } from '@/lib/csv';
 import { formatCount } from '@/lib/format';
@@ -82,6 +83,7 @@ function ExportBuilder() {
   const [county, setCounty] = useState('');
   const [checkingOptOuts, setCheckingOptOuts] = useState(false);
   const [exportNote, setExportNote] = useState<string | null>(null);
+  const [ownerSummary, setOwnerSummary] = useState<OwnerCheckSummary | null>(null);
   const [acres, setAcres] = useState('0.25');
   const [filePreview, setFilePreview] = useState<{ rows: string[][]; total: number } | null>(null);
 
@@ -154,11 +156,22 @@ function ExportBuilder() {
         setExportNote(fresh.message);
         return;
       }
+      // Owner-change gate: every county must have been owner-checked, and held parcels are left out.
+      if (!ownerSummary) {
+        setExportNote('Load the owner check file (owner_check_summary.json) before exporting. Nothing was created.');
+        return;
+      }
+      const gate = applyOwnerGate(fresh.plan.included, ownerSummary);
+      if (gate.unchecked.length) {
+        setExportNote(`Not owner-checked: ${gate.unchecked.map((k) => k.replace('|', ' ')).join('; ')}. Run the owner check for these counties first. Nothing was created.`);
+        return;
+      }
+      const included = gate.kept;
       setExportNote('Preparing the file and looking up Selling Zip counts from Land Portal. This can take a few minutes for a large county.');
       const stamp = new Date().toISOString().slice(0, 10);
-      const fields = await getTexterFields(fresh.plan.included.map((record) => record.id));
-      const counts = await countyCountsFor(fresh.plan.included);
-      const candidates = fresh.plan.included.map((record) => {
+      const fields = await getTexterFields(included.map((record) => record.id));
+      const counts = await countyCountsFor(included);
+      const candidates = included.map((record) => {
         const phones = texterPhones(record, loadedSuppressed);
         const row = texterRow(record, fields.get(record.id), phones, sellingZipFor(record, counts.fipsByKey, counts.snapshot));
         return { id: record.id, apn: record.apn, row, usablePhones: usablePhoneCount(record, loadedSuppressed) };
@@ -174,7 +187,7 @@ function ExportBuilder() {
         ? texterFileName({ state: county.split('|')[1], county: scopeName, date: new Date(), acres: acresValue })
         : `SmarterContact_${scopeName}_${stamp}`;
       downloadCsv(`${name}.csv`, toTexterCsv([...TEXTER_HEADERS], rows));
-      setExportNote(`Opt-out list checked at ${new Date(fresh.checkedAt).toLocaleTimeString()}. ${check.totalRows.toLocaleString('en-US')} rows exported: ${check.validRows.toLocaleString('en-US')} ready, ${check.reviewRows.toLocaleString('en-US')} flagged for review (missing Selling Zip, name, phone, or extra phones). Scope check: all rows are in ${scopeName}.`);
+      setExportNote(`Opt-out list checked at ${new Date(fresh.checkedAt).toLocaleTimeString()}. Owner check (${ownerSummary.generated.slice(0, 10)}): ${gate.held.length.toLocaleString('en-US')} parcels held back for owner change or review. ${check.totalRows.toLocaleString('en-US')} rows exported: ${check.validRows.toLocaleString('en-US')} ready, ${check.reviewRows.toLocaleString('en-US')} flagged for review (missing Selling Zip, name, phone, or extra phones). Scope check: all rows are in ${scopeName}.`);
     } catch (error) {
       setExportNote(`The file could not be prepared: ${error instanceof Error ? error.message : String(error)}. Try again.`);
     } finally {
@@ -213,6 +226,24 @@ function ExportBuilder() {
             {exportNote}
           </p>
         )}
+        <label className="flex flex-col gap-1.5 text-xs font-medium text-muted-foreground">
+          Owner check file (owner_check_summary.json, from owner-check.mjs)
+          <input
+            type="file"
+            accept="application/json,.json"
+            onChange={async (event) => {
+              const file = event.target.files?.[0];
+              if (!file) return;
+              try {
+                setOwnerSummary(parseOwnerCheckSummary(JSON.parse(await file.text())));
+                setExportNote(`Owner check loaded from ${file.name}.`);
+              } catch (error) {
+                setOwnerSummary(null);
+                setExportNote(error instanceof Error ? error.message : 'The owner check file could not be read.');
+              }
+            }}
+          />
+        </label>
         <button type="button" className="btn-primary" onClick={exportFile} disabled={checkingOptOuts || suppressed.isPending || suppressed.isError || plan.included.length === 0}>
           <Download size={16} aria-hidden="true" /> Download {formatCount(plan.included.length)} records
         </button>

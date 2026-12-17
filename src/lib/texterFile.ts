@@ -103,13 +103,13 @@ export function usablePhoneCount(record: LandRecord, suppressed: ReadonlySet<str
 }
 
 /**
- * The first and last name for the texter, exactly as Land Portal gives them: its First and Middle columns form the
- * First Name, its Last column the Last Name. Nothing is reordered or rebuilt from the full name. Only when Land Portal's
- * first-name column is blank does the fallback (the stored owner name) apply.
+ * The first and last name for the texter, exactly as stored in the record's Owner 1 First Name and Owner 1 Last Name.
+ * No greeting rules: nothing is joined, dropped or reordered. The record itself must hold the correct first, middle and
+ * last name. Only when the stored first name is blank does the owner-name fallback apply.
  */
-function greetingName(splitFirst: string, splitMiddle: string, splitLast: string, _fullName: string, fallbackFirst: string, fallbackLast: string): { first: string; last: string } {
+function greetingName(splitFirst: string, _splitMiddle: string, splitLast: string, _fullName: string, fallbackFirst: string, fallbackLast: string): { first: string; last: string } {
   if (splitFirst) {
-    return { first: [splitFirst, splitMiddle].filter(Boolean).join(' '), last: splitLast || fallbackLast };
+    return { first: splitFirst, last: splitLast || fallbackLast };
   }
   return { first: fallbackFirst, last: fallbackLast };
 }

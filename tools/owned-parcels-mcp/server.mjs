@@ -3,9 +3,23 @@
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { z } from 'zod';
-import { checkOwned } from './lib.mjs';
+import { checkOwned, listCounties } from './lib.mjs';
 
 const server = new McpServer({ name: 'owned-parcels', version: '0.1.0' });
+
+server.tool(
+  'list_counties',
+  'Read-only. Lists every County (State + County) Nexcrest holds, with the number of parcels in each. Use the state and county names it returns as inputs to check_owned_parcels.',
+  {},
+  async () => {
+    try {
+      const result = await listCounties();
+      return { content: [{ type: 'text', text: JSON.stringify(result, null, 2) }] };
+    } catch (err) {
+      return { isError: true, content: [{ type: 'text', text: `list_counties failed: ${err.message}` }] };
+    }
+  },
+);
 
 server.tool(
   'check_owned_parcels',

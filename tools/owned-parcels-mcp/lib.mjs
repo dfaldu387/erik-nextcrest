@@ -92,3 +92,19 @@ export async function checkOwned(input, env = loadEnv()) {
     results,
   };
 }
+
+// Every county we hold, with its parcel count, from get_market_summary() (migration 095). Read-only, signed in as admin.
+export async function listCounties(env = loadEnv()) {
+  const { url, key, token } = await signInAsAdmin(env);
+  const res = await fetch(`${url}/rest/v1/rpc/get_market_summary`, {
+    method: 'POST',
+    headers: { apikey: key, Authorization: `Bearer ${token}`, 'Content-Type': 'application/json' },
+    body: '{}',
+  });
+  if (!res.ok) throw new Error(`county list failed (HTTP ${res.status})`);
+  const rows = await res.json();
+  const counties = rows
+    .filter((r) => r.state && r.county)
+    .map((r) => ({ state: r.state, county: r.county, parcels: Number(r.record_count) }));
+  return { count: counties.length, counties };
+}

@@ -5,6 +5,7 @@ import { compareOwners, displayOwnerName, standardOwnerName } from './ownerMatch
 // super admin signs in, and tokens that only allow read-only tools.
 //
 // Tools (read-only):
+//   list_counties()  -> every state + county we hold, with its parcel count (get_market_summary, migration 095).
 //   check_owned_parcels(state, county, apns)  -> which APNs we own, with the stored APN, owner name, mailing address and LP id.
 //   list_owned_parcels(state, county, page_size<=500, page_token) -> every owned parcel in a county, one page at a time.
 //
@@ -247,6 +248,15 @@ async function token(req: Request): Promise<Response> {
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const READ_ONLY = { readOnlyHint: true, destructiveHint: false, openWorldHint: false };
 
+const COUNTIES_TOOL = {
+  name: 'list_counties',
+  description:
+    'Read-only. Lists every County (State + County) Nexcrest holds, with the number of parcels in each. ' +
+    'Use the state and county names it returns as the state and county inputs of the other tools.',
+  inputSchema: { type: 'object', properties: {}, additionalProperties: false },
+  annotations: READ_ONLY,
+};
+
 const TOOL = {
   name: 'check_owned_parcels',
   description:
@@ -428,11 +438,21 @@ async function listOwnedParcels(args: any) {
       last_sale_date: lastSaleDate(fields),
       mailing_address,
       acres: row.acreage,
-      lp_property_id: row.landportal_property_id ?? row.internal_id,
+      // The real Land Portal ID only. internal_id is our own key, never a Land Portal ID, so it is not used here.
+      lp_property_id: row.landportal_property_id?.trim() || null,
     };
   });
   const next = rows.length === pageSize ? rows[rows.length - 1].id : null;
   return { state, county, page_size: pageSize, count: parcels.length, next_page_token: next, parcels };
+}
+
+// Every county we hold, with its parcel count, from get_market_summary() (migration 095). No arguments.
+async function listCounties(_args: any) {
+  const rows = await rpc<{ state: string; county: string; record_count: number }>('get_market_summary', {});
+  const counties = rows
+    .filter((r) => r.state && r.county)
+    .map((r) => ({ state: r.state, county: r.county, parcels: Number(r.record_count) }));
+  return { count: counties.length, counties };
 }
 
 type ParcelRow = {
@@ -470,16 +490,17 @@ async function handleRpc(msg: any): Promise<Record<string, unknown> | null> {
             capabilities: { tools: {} },
             serverInfo: { name: 'Nexcrest Supabase MCP', version: '1.0.0' },
             instructions:
-              'Read-only access to Nexcrest owned parcels. Use check_owned_parcels with State, County and APNs before exporting from Land Portal. Use list_owned_parcels to page through every owned parcel in a county.',
+              'Read-only access to Nexcrest owned parcels. Use list_counties to see every county we hold. Use check_owned_parcels with State, County and APNs before exporting from Land Portal. Use list_owned_parcels to page through every owned parcel in a county.',
           },
         };
       case 'ping':
         return { jsonrpc: '2.0', id, result: {} };
       case 'tools/list':
-        return { jsonrpc: '2.0', id, result: { tools: [TOOL, LIST_TOOL] } };
+        return { jsonrpc: '2.0', id, result: { tools: [COUNTIES_TOOL, TOOL, LIST_TOOL] } };
       case 'tools/call': {
         const name = msg.params?.name;
-        const handler = name === TOOL.name ? checkOwnedParcels : name === LIST_TOOL.name ? listOwnedParcels : null;
+        const handler =
+          name === COUNTIES_TOOL.name ? listCounties : name === TOOL.name ? checkOwnedParcels : name === LIST_TOOL.name ? listOwnedParcels : null;
         if (!handler) return rpcError(id, -32602, 'Unknown tool');
         try {
           const data = await handler(msg.params.arguments);

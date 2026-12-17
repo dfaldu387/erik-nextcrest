@@ -41,10 +41,10 @@ describe('texterRow', () => {
     expect(row[10]).toBe('JUBILEIGH LLC');
   });
 
-  it('greets with the Land Portal first name when it is one word of the full name', () => {
+  it('uses the stored First Name and Last Name as they are, with the middle name left out', () => {
     const r = { ...base, ownerName: 'Hamilton Stewart Barbara' } as unknown as LandRecord;
     const row = texterRow(r, { 'Owner Full Name': 'Hamilton Stewart Barbara', 'Owner 1 First Name': 'Stewart', 'Owner 1 Middle Name': 'Barbara', 'Owner 1 Last Name': 'Hamilton' }, ['2564580125'], 'NO');
-    expect(row[0]).toBe('Stewart Barbara');
+    expect(row[0]).toBe('Stewart');
     expect(row[1]).toBe('Hamilton');
   });
 
@@ -60,6 +60,19 @@ describe('texterRow', () => {
     const row = texterRow(r, { 'Owner Full Name': 'Ford Bradford Sallie Willis', 'Owner 1 First Name': 'Bradford Sallie Wil', 'Owner 1 Last Name': 'Ford' }, ['2564580125'], 'NO');
     expect(row[0]).toBe('Bradford Sallie Wil');
     expect(row[1]).toBe('Ford');
+  });
+
+  it('copies the stored first name exactly, initials included (Macon 23020900000140000 stays as Land Portal has it until the record is fixed)', () => {
+    const r = { ...base, ownerName: 'Boles H Hampton H, Boles Margaret' } as unknown as LandRecord;
+    const row = texterRow(r, { 'Owner 1 First Name': 'H Hampton', 'Owner 1 Middle Name': 'H', 'Owner 1 Last Name': 'Boles' }, ['2564580125'], 'NO');
+    expect(row[0]).toBe('H Hampton');
+    expect(row[1]).toBe('Boles');
+  });
+
+  it('keeps a plain first name with a middle initial as the first name only', () => {
+    const r = { ...base, ownerName: 'Smith Richard A' } as unknown as LandRecord;
+    const row = texterRow(r, { 'Owner 1 First Name': 'Richard', 'Owner 1 Middle Name': 'A', 'Owner 1 Last Name': 'Smith' }, ['2564580125'], 'NO');
+    expect(row[0]).toBe('Richard');
   });
 
   it('fills the Land Portal fields and the Selling Zip last', () => {
